@@ -94,11 +94,15 @@ test('the decide-tests check lints every workflow with actionlint before the tes
 
 // The workflow and its lint script are public: their comments explain the check to a reader, and
 // name none of the organisation's internal machinery. The internal names are held as one-way hashes
-// (leak-check/hashes.mjs), so this list does not publish what it keeps out: eight internal phrases
-// and workflow file names, and three setting prefixes. Anyone can confirm a word they already guess;
-// none is written here.
+// (leak-check/hashes.mjs), so this list does not publish what it keeps out: six internal phrases
+// (MACHINERY), two workflow file names, and three setting prefixes. Anyone can confirm a word they
+// already guess; none is written here. The two workflow file names and the setting prefixes are also
+// this repository's own shared workflows and the settings their callers set, so only the comments of
+// the workflow and the lint script are read for them; every tracked file is read for MACHINERY.
 const NOT_REFUSED = 'a new leak finding was not refused';
-const PHRASES = new Set(["redacted", "redacted", "redacted", "redacted", "redacted", "redacted", "redacted", "redacted"]);
+const MACHINERY = new Set(["redacted", "redacted", "redacted", "redacted", "redacted", "redacted"]);
+const WORKFLOW_FILES = ["redacted", "redacted"];
+const PHRASES = new Set([...MACHINERY, ...WORKFLOW_FILES]);
 const PREFIXES = new Set(["redacted", "redacted", "redacted"]);
 
 // Words as a phrase is held: lower-case, split at anything that is not a letter or digit (so a
@@ -145,7 +149,7 @@ test('no file the repository tracks names internal machinery in plain text', () 
   assert.equal(listed.status, 0, `git could not list the tracked files: ${listed.stderr}`);
   const files = listed.stdout.split('\0').filter(Boolean);
   assert.ok(files.length > 0, 'git lists no tracked file to read');
-  const named = files.filter((f) => fs.existsSync(path.join(root, f)) && internalIn(fs.readFileSync(path.join(root, f), 'utf8')).length);
+  const named = files.filter((f) => fs.existsSync(path.join(root, f)) && internalIn(fs.readFileSync(path.join(root, f), 'utf8'), MACHINERY, new Set()).length);
   assert.deepEqual(named, [], `${NOT_REFUSED}: tracked files name internal machinery in plain text: ${named.join(', ')}`);
 });
 

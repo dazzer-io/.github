@@ -36,15 +36,23 @@ function outputOf(key) {
   return { exit: o.exit, text: 'body' in o ? JSON.stringify(o.body) : o.text };
 }
 
+// The day every scenario is decided on, and the end day the fixture's entries carry: the fixture
+// lists name no end, so each entry is read as accepted until LIVE_UNTIL, held to TODAY.
+const TODAY = '2026-12-01';
+const LIVE_UNTIL = '2099-12-31';
+function liveList(entries) {
+  return entries.map((e) => ('expires' in e ? e : { ...e, expires: LIVE_UNTIL }));
+}
+
 function inputOf(name) {
   const s = fixture.scenarios[name];
   assert.ok(s, `the fixture has no scenario named "${name}"`);
   const outputs = {};
   for (const [slot, key] of Object.entries(s.outputs)) outputs[slot] = outputOf(key);
   let accepted = null;
-  if (s.accepted) accepted = JSON.stringify(fixture.accepted[s.accepted]);
+  if (s.accepted) accepted = JSON.stringify(liveList(fixture.accepted[s.accepted]));
   if (s.acceptedText !== undefined) accepted = s.acceptedText;
-  return { s, input: { mode: s.mode, native: s.native, accepted, outputs } };
+  return { s, input: { mode: s.mode, native: s.native, accepted, outputs, today: TODAY } };
 }
 
 function check(name) {
@@ -347,13 +355,81 @@ test('severity is one scale for every scanner', () => {
 });
 
 test('the dependency review is handed only accepted advisories that name a record', () => {
-  const accepted = readAccepted(JSON.stringify([
+  const accepted = readAccepted(JSON.stringify(liveList([
     ...fixture.accepted['parser-advisory'],
     ...fixture.accepted['parser-advisory-no-record'].map((e) => ({ ...e, id: 'GHSA-c3pq-7v5r-hj8x' })),
     ...fixture.accepted['utils-advisory-by-alias'],
-  ]));
+  ])), TODAY);
   assert.equal(allowGhsas(accepted), 'GHSA-2m4c-9fq8-wx7h');
-  assert.equal(allowGhsas(readAccepted(null)), '');
+  assert.equal(allowGhsas(readAccepted(null, TODAY)), '');
+});
+
+// ---------- the end of an acceptance: the release image scan's rule ----------
+// .github/actions/docker-build-push/action.yml: an entry's `expires` is the last day (UTC)
+// it holds; an entry with no real YYYY-MM-DD day there makes the list unreadable; from the day
+// after, the entry accepts nothing.
+
+// Said only when a check goes red on an acceptance read past its end or without one.
+const EXPIRED = 'an expired acceptance still lets its finding through';
+const PARSER = { id: 'GHSA-2m4c-9fq8-wx7h', record: 'records/risk-acceptance/2026-10-harbor-lane-parser.md' };
+
+function decideAccepted(list, today) {
+  const { input } = inputOf('native: an accepted advisory, blocking');
+  return decide({ ...input, accepted: JSON.stringify(list), today });
+}
+
+test('an accepted entry with no real end day makes the accepted list unreadable', () => {
+  for (const entry of [
+    { ...PARSER },
+    { ...PARSER, expires: '' },
+    { ...PARSER, expires: 20270217 },
+    { ...PARSER, expires: '2027-2-17' },
+    { ...PARSER, expires: '2027-02-30' },
+    { ...PARSER, expires: '2027-02-17T00:00:00Z' },
+  ]) {
+    const why = JSON.stringify(entry);
+    const accepted = readAccepted(JSON.stringify([entry]), '2027-02-01');
+    assert.ok(accepted.error, `${EXPIRED}: ${why} was read as a list`);
+    assert.match(accepted.error, /expires/, `${EXPIRED}: ${why}: ${accepted.error}`);
+    assert.deepEqual(accepted.entries, [], `${EXPIRED}: ${why}`);
+    assert.equal(allowGhsas(accepted), '', `${EXPIRED}: ${why}`);
+    const d = decideAccepted([entry], '2027-02-01');
+    assert.equal(d.result, 'fail', `${EXPIRED}: ${why}: ${JSON.stringify({ result: d.result, errors: d.errors })}`);
+    assert.ok(d.errors.some((e) => /expires/.test(e)), `${EXPIRED}: ${why}: ${JSON.stringify(d.errors)}`);
+  }
+});
+
+test('an accepted entry still holds on its end day', () => {
+  const list = [{ ...PARSER, expires: '2027-02-17' }];
+  const accepted = readAccepted(JSON.stringify(list), '2027-02-17');
+  assert.equal(accepted.error, null, `${EXPIRED}: ${accepted.error}`);
+  assert.deepEqual(accepted.entries.map((e) => e.id), [PARSER.id], `${EXPIRED}: the entry was dropped on its own end day`);
+  assert.equal(allowGhsas(accepted, '2027-02-17'), PARSER.id, `${EXPIRED}: the entry was not handed on on its own end day`);
+  const d = decideAccepted(list, '2027-02-17');
+  assert.equal(d.result, 'pass', `${EXPIRED}: the entry no longer accepted its finding on its own end day: ${JSON.stringify(d.errors)}`);
+  assert.equal(d.findings[0].accepted, PARSER.record, EXPIRED);
+});
+
+test('an accepted entry accepts nothing from the day after its end', () => {
+  const list = [{ ...PARSER, expires: '2027-02-17' }];
+  const accepted = readAccepted(JSON.stringify(list), '2027-02-18');
+  assert.equal(accepted.error, null, accepted.error);
+  assert.deepEqual(accepted.entries, [], `${EXPIRED}: the entry was kept the day after its end`);
+  assert.ok(accepted.notes.some((n) => n.includes(PARSER.id) && /expired/.test(n)), `${EXPIRED}: ${JSON.stringify(accepted.notes)}`);
+  assert.equal(allowGhsas(accepted, '2027-02-18'), '', `${EXPIRED}: the dependency review was handed ${allowGhsas(accepted, '2027-02-18')}`);
+  assert.equal(allowGhsas({ entries: [{ ...PARSER, expires: '2027-02-17' }] }, '2027-02-18'), '',
+    `${EXPIRED}: an entry read on its end day was handed on the day after`);
+  const d = decideAccepted(list, '2027-02-18');
+  assert.equal(d.result, 'fail', `${EXPIRED}: ${JSON.stringify(d.findings.map((f) => ({ id: f.id, accepted: f.accepted })))}`);
+  assert.equal(d.findings[0].accepted, null, EXPIRED);
+  assert.equal(d.findings[0].blocks, true, EXPIRED);
+});
+
+test('an accepted entry is held to today\'s day (UTC) when no day is given', () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  assert.equal(allowGhsas(readAccepted(JSON.stringify([{ ...PARSER, expires: today }]))), PARSER.id, EXPIRED);
+  assert.equal(allowGhsas(readAccepted(JSON.stringify([{ ...PARSER, expires: yesterday }]))), '', EXPIRED);
 });
 
 // ---------- unknown scope, Semgrep acceptance, advisory failures ----------

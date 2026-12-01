@@ -188,7 +188,7 @@ that accepts a finding is not blocked by it:
 
 ```json
 [
-  { "id": "GHSA-xxxx-xxxx-xxxx", "record": "records/risk-acceptance/2026-11-example-parser.md" }
+  { "id": "GHSA-xxxx-xxxx-xxxx", "record": "records/risk-acceptance/2026-11-example-parser.md", "expires": "2027-02-17" }
 ]
 ```
 
@@ -199,16 +199,23 @@ that accepts a finding is not blocked by it:
   every path, and the summary says so.
 - `record` names the approved risk-acceptance record behind the entry, as a path under
   `records/risk-acceptance/`. An entry without one accepts nothing, and the summary says so.
+- `expires` is the last day (UTC, `YYYY-MM-DD`) the acceptance holds: the entry still accepts
+  its finding on that day, and from the day after it accepts nothing and is not handed to the
+  dependency review, and the summary names it as expired. An entry with no `expires`, or one
+  that is not a real day (`2027-02-30`, `2027-2-17`), makes the whole list unreadable, which
+  blocks like any malformed accepted list. This is the rule the release image scan applies to
+  the same file (`.github/actions/docker-build-push/action.yml` in the repository that builds
+  images), so one list ends on one day in both scans.
 - The file is absent until someone needs it and changes only through a reviewed pull request.
   The scan cannot read those records itself, so a separate check holds every entry to an
   approved record that has not expired.
 
 ## Known limits
 
-- **Accepting dependency-files-removed covers the repository, and it does not expire.** The
-  item has one id per repository, and accepted entries carry no end date, so once accepted it
-  also covers any later pull request that removes every dependency file. A later removal needs
-  its own record review: take the entry out after the change it was accepted for merges.
+- **Accepting dependency-files-removed covers the repository until its entry expires.** The
+  item has one id per repository, so until the entry's `expires` day it also covers any later
+  pull request that removes every dependency file. A later removal needs its own record review:
+  take the entry out after the change it was accepted for merges.
 - **Dependency review is filtered before the decision reads it.** On the native branch the
   action's `vulnerable-changes` output already leaves out what the action itself would not fail
   on: medium and low advisories in blocking mode, development dependencies, and the accepted

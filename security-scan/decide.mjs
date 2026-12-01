@@ -93,37 +93,72 @@ export function requiredOutputs(native) {
 
 // ---------- the accepted list (.github/security-accepted.json at the change's head) ----------
 
-// text: the file's content, or null when the file is absent.
-// Returns { entries: [{ id, record }], notes: [], error: null | string }.
-export function readAccepted(text) {
+// An entry holds through its `expires` day (UTC) and accepts nothing from the day after: the
+// rule of the release image scan (.github/actions/docker-build-push/action.yml), so one
+// list ends on one day in both readers. An entry whose `expires` is not a real YYYY-MM-DD day
+// makes the whole list unreadable, as it does there.
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export function isDay(value) {
+  if (typeof value !== 'string' || !DAY.test(value)) return false;
+  const t = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === value;
+}
+
+export function todayUtc() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+// text: the file's content, or null when the file is absent; today: the day (UTC) the entries are
+// held to, YYYY-MM-DD, today's when not given.
+// Returns { entries: [{ id, record, expires }] (the live ones), notes: [], error: null | string }.
+export function readAccepted(text, today = todayUtc()) {
   if (text === null || text === undefined) return { entries: [], notes: [], error: null };
   let parsed;
   try { parsed = JSON.parse(text); } catch (e) {
     return { entries: [], notes: [], error: `.github/security-accepted.json is not JSON (${e.message})` };
   }
   if (!Array.isArray(parsed)) {
-    return { entries: [], notes: [], error: '.github/security-accepted.json is not a list of { id, record } entries' };
+    return { entries: [], notes: [], error: '.github/security-accepted.json is not a list of { id, record, expires } entries' };
+  }
+  if (!isDay(today)) {
+    return { entries: [], notes: [], error: `the day could not be read ("${today}"), so no entry of .github/security-accepted.json can be held to its expires day` };
+  }
+  const undated = parsed.findIndex((entry) => !(entry && isDay(entry.expires)));
+  if (undated !== -1) {
+    const entry = parsed[undated];
+    const name = entry && typeof entry.id === 'string' && entry.id.trim() ? `"${entry.id.trim()}"` : String(undated + 1);
+    return {
+      entries: [], notes: [],
+      error: `.github/security-accepted.json entry ${name} has no expires day as a real YYYY-MM-DD, so the list is not { id, record, expires } entries and accepts nothing`,
+    };
   }
   const entries = [];
   const notes = [];
   parsed.forEach((entry, i) => {
-    const id = entry && typeof entry.id === 'string' ? entry.id.trim() : '';
-    const record = entry && typeof entry.record === 'string' ? entry.record.trim() : '';
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    const record = typeof entry.record === 'string' ? entry.record.trim() : '';
     if (!id) { notes.push(`accepted entry ${i + 1} names no finding id; ignored`); return; }
     if (!record.startsWith(RECORD_PREFIX) || !record.endsWith('.md')) {
       notes.push(`accepted entry "${id}" names no risk-acceptance record under ${RECORD_PREFIX}; not accepted`);
       return;
     }
-    entries.push({ id, record });
+    if (entry.expires < today) {
+      notes.push(`accepted entry "${id}" expired on ${entry.expires}; not accepted`);
+      return;
+    }
+    entries.push({ id, record, expires: entry.expires });
   });
   return { entries, notes, error: null };
 }
 
 const GHSA = /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/i;
 
-// The comma list handed to the dependency-review action's allow-ghsas input.
-export function allowGhsas(accepted) {
-  return (accepted.entries || []).map((e) => e.id).filter((id) => GHSA.test(id)).join(',');
+// The comma list handed to the dependency-review action's allow-ghsas input: live entries only.
+export function allowGhsas(accepted, today = todayUtc()) {
+  return (accepted.entries || [])
+    .filter((e) => isDay(e.expires) && e.expires >= today)
+    .map((e) => e.id).filter((id) => GHSA.test(id)).join(',');
 }
 
 function acceptedRecord(accepted, ids) {
@@ -410,11 +445,12 @@ export function blocks(f) {
   return f.isNew && BLOCKING_SEVERITIES.has(f.severity) && f.scope !== 'development' && !f.accepted;
 }
 
-// input: { mode, native, accepted: <file text or null>, outputs: { <name>: { exit, text } } }
+// input: { mode, native, accepted: <file text or null>, outputs: { <name>: { exit, text } },
+//         today: <YYYY-MM-DD, UTC; today's when not given> }
 export function decide(input) {
   const { mode, note: modeNote } = readMode(input.mode);
   const { native, note: nativeNote } = readNative(input.native);
-  const accepted = readAccepted(input.accepted === undefined ? null : input.accepted);
+  const accepted = readAccepted(input.accepted === undefined ? null : input.accepted, input.today === undefined ? todayUtc() : input.today);
   const outputs = input.outputs || {};
   const notes = [modeNote, nativeNote, ...accepted.notes].filter(Boolean);
   const errors = accepted.error ? [accepted.error] : [];

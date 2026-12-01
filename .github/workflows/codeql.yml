@@ -105,12 +105,23 @@
 #     analysis passed leaves the languages before it already sent and sends none after it; that
 #     run is red.
 #   - complete, named "CodeQL complete", is the one check a caller requires. It
-#     runs always, after analyze and upload, on GitHub's own ubuntu-latest with no token at all
-#     (permissions: {}), and fails unless the analysis and the upload both succeeded; its name is
-#     the same whatever languages a caller names. The Analyze and upload checks cannot be required
-#     in its place: a skipped upload reads as success to a required-check rule, and a pull request
-#     that adds a language to its own caller fails that leg's guard, skips the upload, and leaves
-#     the Analyze checks of the languages already named green. It costs one GitHub minute a run.
+#     runs always, after analyze and upload, on GitHub's own ubuntu-latest, and fails unless the
+#     analysis and the upload both succeeded; its name is the same whatever languages a caller
+#     names. The Analyze and upload checks cannot be required in its place: a skipped upload reads
+#     as success to a required-check rule, and a pull request that adds a language to its own
+#     caller fails that leg's guard, skips the upload, and leaves the Analyze checks of the
+#     languages already named green. It costs one GitHub minute a run.
+#     It then fails on a new serious finding: GitHub's own "CodeQL" result check, which failed a
+#     pull request on one, is never posted on a merge-queue copy, so it cannot be required. The
+#     job fetches codeql/ alone from this workflow's own commit (job.workflow_sha, refused when
+#     empty) and runs codeql/decide.mjs, which reads the open CodeQL alerts of the judged ref (the
+#     pull request's merge ref, the queue's gh-readonly-queue ref, or the pushed branch) and of
+#     its base (the pull request's base branch, the queue's base, or the default branch), and fails,
+#     naming each, on an alert of security severity high or critical, or of severity error, open
+#     on the judged ref and not on the base. It fails closed, saying why, on an answer it cannot
+#     read, a broken next link, or no analysis stored for either ref. It holds contents: read and
+#     security-events: read, both within the caller's grant, signed with the run's own token
+#     (github.token), never a person's.
 #
 # WHAT THE CALLER GRANTS. A called workflow's token is at most what its calling job grants, so the
 # calling job grants contents: read, actions: read and security-events: write, and nothing more.
@@ -128,7 +139,7 @@
 # test/codeql-shared.test.mjs pins what is scanned and what each job holds, line for line where it
 # matters: a read-only job runs on ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }} exactly and holds no
 # secret; the write-token job and the final check run on GitHub's standard label written literally
-# and read no setting.
+# and read no setting; and it runs codeql/decide.mjs against a stand-in API.
 name: CodeQL
 
 on:
@@ -310,15 +321,20 @@ jobs:
           matrix: '{"language":"python"}'
 
   # The one check a caller requires: it fails unless every analysis and every upload
-  # succeeded, whatever languages were named. It reads nothing but the results of analyze and
-  # upload, passed to its script through env, and holds no token.
+  # succeeded, whatever languages were named, and then unless no serious alert is open on the
+  # judged ref that is not open on its base (codeql/decide.mjs). Its first step reads nothing but
+  # the results of analyze and upload, passed to its script through env; the decision script is
+  # fetched from this workflow's own commit, never the change's, and reads the alerts with the
+  # run's own token, read-only.
   complete:
     name: CodeQL complete
     needs: [analyze, upload]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+      security-events: read
     steps:
       - name: Refuse unless every analysis and every upload succeeded
         env:
@@ -331,3 +347,39 @@ jobs:
           fi
           echo "::error::The scan is not complete: analysis $ANALYZE, upload $UPLOAD."
           exit 1
+
+      # An empty context would leave the checkout below to its defaults, the calling repository
+      # at the change, so the change would write its own judge: refused here instead.
+      - name: Name this workflow's own repository and commit
+        id: source
+        env:
+          SOURCE_REPO: ${{ job.workflow_repository }}
+          SOURCE_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$SOURCE_REPO" ]; then
+            echo "::error title=CodeQL complete::the context job.workflow_repository is empty, so the decision script's source is unknown"
+            exit 1
+          fi
+          if [ -z "$SOURCE_SHA" ]; then
+            echo "::error title=CodeQL complete::the context job.workflow_sha is empty, so the decision script's commit is unknown"
+            exit 1
+          fi
+          echo "repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      # actions/untrusted-checkout/high: the ref is job.workflow_sha, this file's own commit, the
+      # shared repository's main for a caller at @main; only the codeql folder is read.
+      - name: Fetch the decision script at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repo }}
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ github.token }}
+          path: .codeql-decide
+          sparse-checkout: codeql
+          persist-credentials: false
+
+      - name: Refuse a serious alert the base does not have
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .codeql-decide/codeql/decide.mjs

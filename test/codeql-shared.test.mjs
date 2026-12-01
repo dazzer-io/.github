@@ -41,9 +41,19 @@
 //     {"language":"<language>"}, the environment its analyses are stored under, so for every list a caller
 //     may name, each named language is sent once under its own category; complete, named CodeQL
 //     complete whatever languages
-//     a caller names, runs always after both on GitHub's ubuntu-latest with no token
-//     (permissions: {}), and its script, taking the two results through env alone and holding no
-//     ${{ }}, passes only when both succeeded: the one check a caller requires;
+//     a caller names, runs always after both on GitHub's ubuntu-latest holding contents: read and
+//     security-events: read alone, and its first script, taking the two results through env alone
+//     and holding no ${{ }}, passes only when both succeeded: the one check a caller requires;
+//     then it refuses an empty job.workflow_repository or job.workflow_sha (run here under bash),
+//     fetches the codeql folder alone at that commit with the run's own token, keeping no
+//     credential, and runs codeql/decide.mjs with the run's own token (github.token);
+//   - codeql/decide.mjs, run here as the job runs it against a stand-in code-scanning API on this
+//     machine (nothing reaches the network), fails on a serious alert (security severity high or
+//     critical, or severity error) open on the judged ref and not on its base, naming it, and
+//     passes on one already open on the base and on a new warning; it reads a pull request's
+//     merge ref against its base branch and a merge-queue copy's gh-readonly-queue ref against
+//     the queue's base, follows every next page, and fails closed on an answer it cannot read, a
+//     broken next link, and a ref with no analysis;
 //   - every action is pinned by commit, and CodeQL's three actions share one pin, PIN below: the
 //     github/codeql-action v4.39.3;
 //   - dazzer-io is a trusted publisher for the analysis of actions alone:
@@ -75,7 +85,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
 import { LineCounter, parseDocument, visit } from 'yaml';
 
 const FILE = fileURLToPath(new URL('../.github/workflows/codeql.yml', import.meta.url));
@@ -136,6 +147,51 @@ function runHeaderOf(doc, text, name) {
 }
 const GUARD_NAME = 'Refuse a language this scan does not take';
 const COMPLETE_NAME = 'Refuse unless every analysis and every upload succeeded';
+// The final job's three later steps: the decision script's source named and refused when empty,
+// the script fetched from that commit alone, and run with the run's own token.
+const SOURCE_NAME = "Name this workflow's own repository and commit";
+const SOURCE_ENV = { SOURCE_REPO: '${{ job.workflow_repository }}', SOURCE_SHA: '${{ job.workflow_sha }}' };
+const SOURCE = [
+  'if [ -z "$SOURCE_REPO" ]; then',
+  '  echo "::error title=CodeQL complete::the context job.workflow_repository is empty, so the decision script\'s source is unknown"',
+  '  exit 1',
+  'fi',
+  'if [ -z "$SOURCE_SHA" ]; then',
+  '  echo "::error title=CodeQL complete::the context job.workflow_sha is empty, so the decision script\'s commit is unknown"',
+  '  exit 1',
+  'fi',
+  'echo "repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"',
+  'echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"',
+  '',
+].join('\n');
+// What the source step does with the two contexts: its exit status under bash, and what it wrote
+// to its outputs.
+function sourceRun(script, repo, sha) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeql-source-'));
+  const out = path.join(dir, 'output');
+  fs.writeFileSync(out, '');
+  try {
+    const { status } = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+      env: { PATH: process.env.PATH, SOURCE_REPO: repo, SOURCE_SHA: sha, GITHUB_OUTPUT: out }, stdio: 'ignore',
+    });
+    return { status, output: fs.readFileSync(out, 'utf8') };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const FETCH_NAME = 'Fetch the decision script at that commit';
+const DECIDE_DIR = '.codeql-decide';
+const FETCH_WITH = {
+  repository: '${{ steps.source.outputs.repo }}',
+  ref: '${{ steps.source.outputs.sha }}',
+  token: '${{ github.token }}',
+  path: DECIDE_DIR,
+  'sparse-checkout': 'codeql',
+  'persist-credentials': 'false',
+};
+const DECIDE_NAME = 'Refuse a serious alert the base does not have';
+const DECIDE_RUN = `node ${DECIDE_DIR}/codeql/decide.mjs`;
+const COMPLETE_GRANT = { contents: 'read', 'security-events': 'read' };
 
 // The trusted publishers. The analysis of actions, and of no other
 // language, adds dazzer-io to trustedActionsOwnerDataModel, the list github/codeql's
@@ -499,10 +555,31 @@ function judgeShared(text) {
   if (!same(c.needs, ['analyze', 'upload'])) no('the final job needing both the analysis and the upload', `its needs: reads ${show(c.needs)}`);
   if (c.if !== '${{ always() }}') no('the final job running always (if: ${{ always() }})', `its if: reads ${show(c.if)}, and a check that is skipped reads as success to a required-check rule`);
   if (c['runs-on'] !== 'ubuntu-latest') no('ubuntu-latest, written as a literal label, as the final job\'s machine', `it reads ${show(c['runs-on'])}`);
-  if (!same(c.permissions, {})) no('no token on the final job (permissions: {})', `it grants ${show(c.permissions)}, and it reads nothing but the two jobs' results`);
-  const [done, ...more] = Array.isArray(c.steps) ? c.steps : [];
-  if (more.length || !exactly(done, GUARD_KEYS) || done?.name !== COMPLETE_NAME || !same(done?.env, { ANALYZE: '${{ needs.analyze.result }}', UPLOAD: '${{ needs.upload.result }}' })) {
-    no(`the final job's one step, named ${COMPLETE_NAME}, passing the two results through env alone`, `its steps read ${show(c.steps)}`);
+  if (!same(c.permissions, COMPLETE_GRANT)) no('contents: read and security-events: read as the final job\'s token, and nothing else', `it grants ${show(c.permissions)}, and it reads the alerts and fetches its script, writing nothing`);
+  const csteps = Array.isArray(c.steps) ? c.steps : [];
+  const [done, source, fetch, decide, ...more] = csteps;
+  if (!exactly(done, GUARD_KEYS) || done?.name !== COMPLETE_NAME || !same(done?.env, { ANALYZE: '${{ needs.analyze.result }}', UPLOAD: '${{ needs.upload.result }}' })) {
+    no(`the final job's first step, named ${COMPLETE_NAME}, passing the two results through env alone`, `its steps read ${show(c.steps)}`);
+  }
+  if (more.length || csteps.length !== 4) no('the final job\'s four steps: the results refused, the source named, the script fetched and run', `it has ${csteps.length} steps`);
+  if (!exactly(source, ['name', 'id', 'env', 'run']) || source?.name !== SOURCE_NAME || source?.id !== 'source' || !same(source?.env, SOURCE_ENV)) {
+    no(`the final job's second step, ${SOURCE_NAME}, id source, reading job.workflow_repository and job.workflow_sha through env alone`, `it reads ${show(source)}`);
+  }
+  if (source?.run !== SOURCE) no('the source step\'s script exactly as this test holds it', `it reads ${show(source?.run)}`);
+  const sourceHeader = runHeaderOf(doc, text, SOURCE_NAME);
+  if (sourceHeader !== 'run: |') no('the source step\'s script written as a literal block (run: |)', `its run: line reads ${show(sourceHeader)}`);
+  if (typeof source?.run === 'string') {
+    const cases = [['', 'abc'], ['example-org/.github', ''], ['', '']].filter(([r, s]) => sourceRun(source.run, r, s).status === 0);
+    if (cases.length) no('the source step refusing an empty job.workflow_repository or job.workflow_sha', `run under bash, it passes on ${show(cases)}, and an empty one leaves the checkout to its defaults, the change itself`);
+    const good = sourceRun(source.run, 'example-org/.github', 'abc');
+    if (good.status !== 0 || good.output !== 'repo=example-org/.github\nsha=abc\n') no('the source step naming the repository and commit as its outputs repo and sha', `run under bash, it exits ${good.status} and writes ${show(good.output)}`);
+  }
+  if (!exactly(fetch, STEP_KEYS) || fetch?.name !== FETCH_NAME || actionOf(fetch) !== 'actions/checkout') {
+    no(`the final job's third step, ${FETCH_NAME}, an actions/checkout holding exactly ${STEP_KEYS.join(', ')}`, `it reads ${show(fetch)}`);
+  }
+  if (!same(fetch?.with, FETCH_WITH)) no(`the decision script fetched from this workflow's own commit, the codeql folder alone, with the run's own token and keeping no credential (${show(FETCH_WITH)})`, `the checkout takes ${show(fetch?.with)}`);
+  if (!exactly(decide, GUARD_KEYS) || decide?.name !== DECIDE_NAME || !same(decide?.env, { GITHUB_TOKEN: '${{ github.token }}' }) || decide?.run !== DECIDE_RUN) {
+    no(`the final job's fourth step, ${DECIDE_NAME}, running ${DECIDE_RUN} with the run's own token alone (GITHUB_TOKEN: \${{ github.token }})`, `it reads ${show(decide)}`);
   }
   if (typeof done?.run !== 'string' || done.run.includes('${{')) no('the final job\'s script free of ${{ }}', `it reads ${show(done?.run)}, and the results reach it through env, never written into the script`);
   if (done?.run !== COMPLETE) no('the final job\'s script exactly as this test holds it', `it reads ${show(done?.run)}`);
@@ -512,7 +589,7 @@ function judgeShared(text) {
   if (!same(passes, [['success', 'success']])) no('a final job passing only when the analysis and the upload both succeeded', `run under bash, it passes on ${show(passes)}`);
 
   // Every action by commit, wherever its step sits; CodeQL's three by one pin.
-  const used = [...(Array.isArray(a.steps) ? a.steps : []), ...usteps].filter((st) => st?.uses !== undefined);
+  const used = [...(Array.isArray(a.steps) ? a.steps : []), ...usteps, ...csteps].filter((st) => st?.uses !== undefined);
   for (const st of used) {
     if (!/^[0-9a-f]{40}$/.test(refOf(st))) no(`a commit as the ref of ${actionOf(st)}`, `it is used at ${show(st?.uses)}`);
   }
@@ -683,12 +760,21 @@ plant('the guard as a folded > block', foldGuard, [/the language guard's script 
 plant('the guard\'s header as |-', inJob('analyze', '        run: |', '        run: |-'), /the language guard's script written as a literal block \(run: \|\) in the shared scan \S+: its run: line reads run: \|-/);
 // The final job, whole.
 plant('the final job running only on success', inJob('complete', '    if: ${{ always() }}', '    if: ${{ success() }}'), /the final job running always/);
-plant('the final job given a token', inJob('complete', '    permissions: {}', '    permissions:\n      contents: read'), /no token on the final job/);
+plant('the final job given a write', inJob('complete', '      security-events: read', '      security-events: write'), /contents: read and security-events: read as the final job's token/);
+plant('the final job given actions: read beside its two', inJob('complete', '      security-events: read', '      security-events: read\n      actions: read'), /contents: read and security-events: read as the final job's token/);
+plant('the final job with no token', (t) => t.replace('    permissions:\n      contents: read\n      security-events: read\n', '    permissions: {}\n'), /contents: read and security-events: read as the final job's token, and nothing else in the shared scan \S+: it grants \{\}/);
+plant('the decision script fetched from the change', inJob('complete', '          ref: ${{ steps.source.outputs.sha }}', '          ref: ${{ github.sha }}'), /the decision script fetched from this workflow's own commit/);
+plant('the decision script fetched whole', inJob('complete', '          sparse-checkout: codeql', '          sparse-checkout: .'), /the decision script fetched from this workflow's own commit/);
+plant('the decision checkout keeping its credential', inJob('complete', '          persist-credentials: false', '          persist-credentials: true'), /the decision script fetched from this workflow's own commit.*keeping no credential/);
+plant('the decision script run with another token', inJob('complete', '          GITHUB_TOKEN: ${{ github.token }}', '          GITHUB_TOKEN: ${{ env.PERSON_TOKEN }}'), /the final job's fourth step/);
+plant('the decision script dropped', (t) => t.slice(0, t.lastIndexOf('\n      - name: Refuse a serious alert the base does not have')) + '\n', [/the final job's four steps/, /the final job's fourth step/]);
+plant('the source step passing on an empty commit', inJob('complete', '          if [ -z "$SOURCE_SHA" ]; then', '          if false; then'), [/the source step's script exactly/, /the source step refusing an empty job\.workflow_repository or job\.workflow_sha in the shared scan \S+: run under bash, it passes on \[\["example-org\/\.github",""\]\]/]);
+plant('the decision checkout by tag', inJob('complete', '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1', '        uses: actions/checkout@v7'), /a commit as the ref of actions\/checkout in the shared scan \S+: it is used at actions\/checkout@v7/);
 plant('the final job not waiting on the upload', inJob('complete', '    needs: [analyze, upload]', '    needs: [analyze]'), /the final job needing both the analysis and the upload/);
 plant('the final job named by its languages', inJob('complete', '    name: CodeQL complete', '    name: CodeQL complete (${{ inputs.languages }})'), /CodeQL complete as the final job's name/);
 plant('the final job on another machine', inJob('complete', '    runs-on: ubuntu-latest', '    runs-on: ubuntu-24.04'), /ubuntu-latest, written as a literal label, as the final job's machine/);
 plant('continue-on-error on the final job', inJob('complete', '    timeout-minutes: 5', '    timeout-minutes: 5\n    continue-on-error: true'), /the final job complete holding exactly/);
-plant('the final job reading another result', inJob('complete', '          UPLOAD: ${{ needs.upload.result }}', '          UPLOAD: success'), /the final job's one step/);
+plant('the final job reading another result', inJob('complete', '          UPLOAD: ${{ needs.upload.result }}', '          UPLOAD: success'), /the final job's first step/);
 plant('the final job passing on a skipped upload', inJob('complete', '          if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then', '          if [ "$ANALYZE" = success ] && { [ "$UPLOAD" = success ] || [ "$UPLOAD" = skipped ]; }; then'), [/the final job's script exactly as this test holds it/, /a final job passing only when the analysis and the upload both succeeded in the shared scan \S+: run under bash, it passes on \[\["success","success"\],\["success","skipped"\]\]/]);
 plant('${{ }} in the final job\'s script', inJob('complete', '          if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then', '          if [ "${{ needs.analyze.result }}" = success ] && [ "$UPLOAD" = success ]; then'), /the final job's script free of \$\{\{ \}\}/);
 plant('the final job\'s header as |-', inJob('complete', '        run: |', '        run: |-'), /the final job's script written as a literal block \(run: \|\) in the shared scan \S+: its run: line reads run: \|-/);
@@ -780,3 +866,163 @@ plant('the option on init in place of analyze', (t) => t.replace(`        env:\n
 
 // The reader.
 plant('a key written twice', (t) => t.replace('          upload: never\n', '          upload: never\n          upload: always\n'), /Could not find a reading of \S+: Map keys must be unique at line \d+/);
+
+// ---- THE DECISION SCRIPT, codeql/decide.mjs, against a stand-in code-scanning API ----
+// The script runs as the final job runs it, `node codeql/decide.mjs`, with the run's context in
+// its environment and GITHUB_API_URL pointing at a server on this machine that answers as
+// GitHub's code-scanning API does: the analyses of a ref, and its open alerts two to a page, each
+// page but the last linking the next. Nothing reaches the network.
+
+const DECIDE = fileURLToPath(new URL('../codeql/decide.mjs', import.meta.url));
+const REPO = 'example-org/example-repo';
+const TOKEN = 'stand-in-token';
+const PAGE = 2;
+const PR_REF = 'refs/pull/41/merge';
+const MAIN = 'refs/heads/main';
+const QUEUE_REF = 'refs/heads/gh-readonly-queue/main/pr-41-0123456789abcdef0123456789abcdef01234567';
+const SHA = 'a'.repeat(40);
+const PR_EVENT = { pull_request: { number: 41, base: { ref: 'main' } }, repository: { default_branch: 'main' } };
+const QUEUE_EVENT = { merge_group: { head_ref: QUEUE_REF, base_ref: MAIN, head_sha: SHA }, repository: { default_branch: 'main' } };
+const alert = (number, { security, severity = 'warning', rule = `js/rule-${number}`, file = `src/file-${number}.js`, line = number } = {}) => ({
+  number, state: 'open',
+  rule: { id: rule, severity, ...(security ? { security_severity_level: security } : {}) },
+  most_recent_instance: { ref: 'stand-in', state: 'open', location: { path: file, start_line: line } },
+});
+const HIGH = alert(7, { security: 'high', severity: 'warning', rule: 'js/sql-injection', file: 'src/query.js', line: 12 });
+
+// The stand-in API. `alerts` and `analyses` map a ref to its list; `answer` may replace any
+// answer, given the request's path, ref, query and own address: { status, body, link }.
+function standIn({ alerts = {}, analyses = {}, answer = () => null }) {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const self = `http://127.0.0.1:${server.address().port}${req.url}`;
+    const url = new URL(self);
+    seen.push({ path: url.pathname, query: Object.fromEntries(url.searchParams), auth: req.headers.authorization });
+    const ref = url.searchParams.get('ref');
+    const send = (status, body, link) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...(link ? { link } : {}) });
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
+    const over = answer(url.pathname, ref, url.searchParams, self);
+    if (over) return send(over.status ?? 200, over.body ?? [], over.link);
+    if (url.pathname === `/repos/${REPO}/code-scanning/analyses`) return send(200, analyses[ref] ?? []);
+    if (url.pathname === `/repos/${REPO}/code-scanning/alerts`) {
+      const all = (alerts[ref] ?? []).filter((a) => a.state === url.searchParams.get('state'));
+      const page = Number(url.searchParams.get('page') || 1);
+      const next = new URL(url);
+      next.searchParams.set('page', String(page + 1));
+      const more = page * PAGE < all.length;
+      return send(200, all.slice((page - 1) * PAGE, page * PAGE), more ? `<${next.href}>; rel="next"` : undefined);
+    }
+    return send(404, { message: 'Not Found' });
+  });
+  return { server, seen };
+}
+
+const ANALYSED = { [PR_REF]: [{ id: 1, ref: PR_REF, commit_sha: SHA }], [MAIN]: [{ id: 2, ref: MAIN }], [QUEUE_REF]: [{ id: 3, ref: QUEUE_REF, commit_sha: SHA }] };
+
+async function decideAgainst({ eventName = 'pull_request', event = PR_EVENT, ref = PR_REF, alerts = {}, analyses = ANALYSED, answer }) {
+  const { server, seen } = standIn({ alerts, analyses, answer });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeql-decide-'));
+  const eventPath = path.join(dir, 'event.json');
+  fs.writeFileSync(eventPath, JSON.stringify(event));
+  try {
+    const child = spawn(process.execPath, [DECIDE], {
+      env: {
+        PATH: process.env.PATH, GITHUB_TOKEN: TOKEN, GITHUB_REPOSITORY: REPO, GITHUB_EVENT_NAME: eventName,
+        GITHUB_EVENT_PATH: eventPath, GITHUB_REF: ref, GITHUB_SHA: SHA, GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    const status = await new Promise((ok) => child.on('close', ok));
+    return { status, out, seen };
+  } finally {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const refused = (r, what) => assert.equal(r.status, 1, `Could not find ${what} refused: the check exited ${r.status} and said ${r.out}`);
+const passed = (r, what) => assert.equal(r.status, 0, `Could not find ${what} passed: the check exited ${r.status} and said ${r.out}`);
+
+test('decide: a high alert open on the pull request and not on its base turns the check red, naming it', async () => {
+  const r = await decideAgainst({ alerts: { [PR_REF]: [alert(1), HIGH], [MAIN]: [alert(1)] } });
+  refused(r, 'the new serious finding #7, a high alert open on the pull request and not on main,');
+  assert.match(r.out, /new serious finding #7 js\/sql-injection \(high\) at src\/query\.js:12/, `Could not find the new serious finding named with its number, rule, path and line: the check said ${r.out}`);
+});
+
+test('decide: a critical alert on a later page and an error-level alert are refused too', async () => {
+  const crit = alert(9, { security: 'critical', file: 'src/late.js' });
+  const err = alert(10, { severity: 'error', rule: 'js/not-security' });
+  const r = await decideAgainst({ alerts: { [PR_REF]: [alert(1), alert(2), alert(3), crit, err], [MAIN]: [alert(1)] } });
+  refused(r, 'the new serious finding #9 (critical, on the third page) and #10 (severity error)');
+  assert.match(r.out, /new serious finding #9 \S+ \(critical\) at src\/late\.js:9/, `Could not find the new serious finding #9 on a later page: the check said ${r.out}`);
+  assert.match(r.out, /new serious finding #10 js\/not-security \(error\)/, `Could not find the new serious finding #10 of severity error: the check said ${r.out}`);
+  const pages = r.seen.filter((s) => s.path.endsWith('/alerts') && s.query.ref === PR_REF).length;
+  assert.equal(pages, 3, `the pull request's five alerts, two to a page, are three pages; the check read ${pages}`);
+});
+
+test('decide: a high alert already open on the base passes, named as a notice', async () => {
+  const r = await decideAgainst({ alerts: { [PR_REF]: [HIGH], [MAIN]: [HIGH, alert(2)] } });
+  passed(r, 'a high alert open on main as well');
+  assert.match(r.out, /::notice title=CodeQL complete::serious alert #7 /, `the alert already on the base is named as a notice: ${r.out}`);
+});
+
+test('decide: a new warning and a new medium alert pass', async () => {
+  const r = await decideAgainst({ alerts: { [PR_REF]: [alert(3), alert(4, { security: 'medium' }), alert(5, { severity: 'note', security: 'low' })], [MAIN]: [] } });
+  passed(r, 'a new warning, a new medium and a new low alert');
+});
+
+test('decide: every request reads open CodeQL alerts with the run\'s own token, a hundred to a page', async () => {
+  const r = await decideAgainst({ alerts: { [PR_REF]: [alert(1)], [MAIN]: [alert(1)] } });
+  passed(r, 'one warning on both');
+  assert.ok(r.seen.length > 0 && r.seen.every((s) => s.auth === `Bearer ${TOKEN}`), `every request carries the run's token: ${JSON.stringify(r.seen)}`);
+  const lists = r.seen.filter((s) => s.path === `/repos/${REPO}/code-scanning/alerts`);
+  assert.deepEqual(lists.map((s) => s.query.ref).sort(), [MAIN, PR_REF].sort(), `the alerts of the pull request's merge ref and of its base: ${JSON.stringify(lists)}`);
+  assert.ok(lists.every((s) => s.query.state === 'open' && s.query.per_page === '100' && s.query.tool_name === 'CodeQL'), `state=open, per_page=100 and tool_name=CodeQL on each list: ${JSON.stringify(lists)}`);
+  const judged = r.seen.find((s) => s.path.endsWith('/analyses') && s.query.ref === PR_REF);
+  assert.equal(judged?.query.sha, SHA, `the judged ref's analysis is read at the judged commit: ${JSON.stringify(r.seen)}`);
+});
+
+test('decide: a merge-queue copy is read at its gh-readonly-queue ref against the queue\'s base', async () => {
+  const red = await decideAgainst({ eventName: 'merge_group', event: QUEUE_EVENT, ref: QUEUE_REF, alerts: { [QUEUE_REF]: [HIGH], [MAIN]: [] } });
+  refused(red, 'the new serious finding #7 on the queue copy');
+  assert.match(red.out, new RegExp(`new serious finding #7 .*open on ${lit(QUEUE_REF)} and not on ${lit(MAIN)}`), `Could not find the queue copy's new serious finding against main: ${red.out}`);
+  const green = await decideAgainst({ eventName: 'merge_group', event: QUEUE_EVENT, ref: QUEUE_REF, alerts: { [QUEUE_REF]: [HIGH], [MAIN]: [HIGH] } });
+  passed(green, 'a high alert on the queue copy already open on main');
+  const refs = green.seen.filter((s) => s.path.endsWith('/alerts')).map((s) => s.query.ref).sort();
+  assert.deepEqual(refs, [MAIN, QUEUE_REF].sort(), `the queue copy's alerts are read at its own ref and main's: ${JSON.stringify(green.seen)}`);
+});
+
+// Unreadable: each fails closed, saying why, whatever the alerts would have said.
+const firstPage = (q) => !q.get('page');
+const unreadable = [
+  ['an alerts list answered 403', { answer: (p, ref) => (p.endsWith('/alerts') && ref === PR_REF ? { status: 403, body: { message: 'Resource not accessible by integration' } } : null) }, /GitHub answered 403 \(Resource not accessible by integration\)/],
+  ['the base\'s alerts answered 500', { answer: (p, ref) => (p.endsWith('/alerts') && ref === MAIN ? { status: 500, body: {} } : null) }, /alerts of refs\/heads\/main: GitHub answered 500/],
+  ['an alerts list that is not JSON', { answer: (p) => (p.endsWith('/alerts') ? { body: '<html>' } : null) }, /the answer is not JSON/],
+  ['an alerts answer that is no list', { answer: (p) => (p.endsWith('/alerts') ? { body: { message: 'ok' } } : null) }, /the answer is not a list/],
+  ['a next link to another host', { answer: (p, ref, q) => (p.endsWith('/alerts') && ref === PR_REF && firstPage(q) ? { body: [], link: '<https://elsewhere.example/repos/x/code-scanning/alerts?page=2>; rel="next"' } : null) }, /leaves http:\/\/127\.0\.0\.1:\d+, so it is not followed/],
+  ['a next link that does not parse', { answer: (p, ref) => (p.endsWith('/alerts') && ref === PR_REF ? { body: [], link: '<http://[::1>; rel="next"' } : null) }, /a broken next link, http:\/\/\[::1/],
+  ['a next link to the same page', { answer: (p, ref, q, self) => (p.endsWith('/alerts') && ref === PR_REF ? { body: [], link: `<${self}>; rel="next"` } : null) }, /repeats a page already read/],
+  ['no analysis of the judged commit', { analyses: { [MAIN]: ANALYSED[MAIN] } }, /no CodeQL analysis of a{40} is stored for refs\/pull\/41\/merge/],
+  ['no analysis on the base', { analyses: { [PR_REF]: ANALYSED[PR_REF] } }, /no CodeQL analysis is stored for the base refs\/heads\/main/],
+  ['an analyses list answered 404', { answer: (p) => (p.endsWith('/analyses') ? { status: 404, body: { message: 'no analysis found' } } : null) }, /GitHub answered 404 \(no analysis found\)/],
+];
+for (const [name, given, says] of unreadable) {
+  test(`decide: ${name} fails closed, saying why`, async () => {
+    const r = await decideAgainst({ alerts: { [PR_REF]: [alert(1)], [MAIN]: [alert(1)] }, ...given });
+    refused(r, `${name}, read as unknown,`);
+    assert.match(r.out, says, `the check says why: ${r.out}`);
+    assert.match(r.out, /the findings are unknown, so this check fails/, `the check says the findings are unknown: ${r.out}`);
+  });
+}
+
+test('decide: an event naming no pull request fails closed', async () => {
+  const r = await decideAgainst({ event: { repository: { default_branch: 'main' } } });
+  refused(r, 'a pull_request event with no pull request, read as unknown,');
+  assert.match(r.out, /names no pull request number or base branch/, `the check says why: ${r.out}`);
+});

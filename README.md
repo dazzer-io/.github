@@ -69,6 +69,9 @@ jobs:
   none and the `security-extended` suite. Only `actions`, `javascript-typescript` and `python` are
   taken, since their build mode none is known to run no build tool; any other language turns the
   run red.
+- **The scan machines.** `javascript-typescript` is analysed on the 8-core scan set (`SCAN_RUNNER_8`)
+  and every other language on the 2-core set (`SCAN_RUNNER_2`); an empty setting falls through to
+  the next, and both empty to GitHub's `ubuntu-latest`.
 - **Every language or none.** The results are uploaded only when every language's analysis
   succeeded, so a partial scan never passes.
 - **Require one check: `CodeQL complete`.** GitHub shows it as `codeql / CodeQL complete` for a

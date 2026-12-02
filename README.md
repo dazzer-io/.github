@@ -15,7 +15,7 @@ To report a security problem, follow [SECURITY.md](SECURITY.md); please do not o
 
 | Check | Files | What it does |
 |---|---|---|
-| CodeQL | `.github/workflows/codeql.yml` | GitHub's code scanning, called by each repository from a short caller file (below). |
+| CodeQL | `.github/workflows/codeql.yml`, `codeql/` | GitHub's code scanning, called by each repository from a short caller file (below); its required check `CodeQL complete` also refuses a new serious finding. |
 | Security scan | `.github/workflows/security-scan.yml`, `security-scan/` | Scans only what a change brings in: dependency advisories, leaked secrets, static analysis, and workflows that sign in to GitHub with a person's token. See [security-scan/README.md](security-scan/README.md). |
 | Engineer review | `.github/workflows/engineer-review.yml`, `engineer-review/` | Sets the commit status `Engineer review`, pending until a person who may merge has recorded a review of the pull request's head commit. See [engineer-review/README.md](engineer-review/README.md). |
 | Leak check | `leak-check/` | Refuses a change that adds a private name, held only as a one-way hash. See [leak-check/README.md](leak-check/README.md). |
@@ -74,11 +74,25 @@ jobs:
 - **Require one check: `CodeQL complete`.** GitHub shows it as `codeql / CodeQL complete` for a
   calling job with the id `codeql` and no `name:`. It fails unless every analysis and the upload
   succeeded, whatever languages are named.
+- **`CodeQL complete` also refuses a new serious finding,** on a pull request and on a merge-queue
+  copy alike, where GitHub's own `CodeQL` result check is never posted. After the upload it runs
+  `codeql/decide.mjs`, fetched from this repository at the workflow's own commit, which reads the
+  open CodeQL alerts of the ref it judged (the pull request's merge ref, the queue's
+  `gh-readonly-queue` ref, or the pushed branch) and of its base (the pull request's base branch,
+  the queue's base, or the default branch). It fails, naming each alert's number, rule, file and
+  line, on every alert of security severity high or critical, or of severity error, that is open on
+  the judged ref and not on the base; an alert already open on the base, a warning and a medium or
+  low finding pass. It fails closed, saying why, when the alerts cannot be read (an error answer,
+  a body that is not a JSON list, a broken next link) or when no analysis is stored for either
+  ref. It holds `contents: read` and `security-events: read`, within the caller's grant, and reads
+  with the run's own token, never a person's. A finding is cleared by fixing it or by dismissing
+  the alert on code scanning with a reason.
 - **A caller that merges through a merge queue adds `merge_group`** to its triggers; without it
   the required check never reports on the queue's commit.
 
 The header of `.github/workflows/codeql.yml` explains each choice in full, and
-`test/codeql-shared.test.mjs` pins what the scan scans and what each of its jobs holds.
+`test/codeql-shared.test.mjs` pins what the scan scans and what each of its jobs holds, and runs
+`codeql/decide.mjs` against a stand-in code-scanning API.
 
 ## Running the tests
 

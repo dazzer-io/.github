@@ -13,9 +13,11 @@
 //     secrets: key, a secrets. or secrets[ read and the whole context (toJSON(secrets)) are all
 //     refused, a line starting with # inside a | or > block among the lines read, since GitHub
 //     evaluates an expression there;
-//   - it reads one setting, SCAN_RUNNER_2, as the analysis job's machine and nowhere else:
-//     ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}, so an empty setting keeps it on GitHub's
-//     computers. A called workflow reads its caller's variables (docs.github.com,
+//   - it reads two settings, SCAN_RUNNER_8 and SCAN_RUNNER_2, as the analysis job's machine and
+//     nowhere else, written exactly SCAN below: javascript-typescript on the 8-core scan set, every
+//     other language on the 2-core set, an empty SCAN_RUNNER_8 falling through to the 2-core set
+//     and both empty keeping it on GitHub's computers; machineFor evaluates it for every language
+//     and every setting left empty. A called workflow reads its caller's variables (docs.github.com,
 //     Variables reference: "For reusable workflows, the variables from the caller workflow's
 //     repository are used."), so the setting resolves as the calling repository sees it;
 //   - its top holds exactly name, on, permissions ({}, no token) and jobs; each job holds exactly
@@ -91,7 +93,13 @@ import { LineCounter, parseDocument, visit } from 'yaml';
 
 const FILE = fileURLToPath(new URL('../.github/workflows/codeql.yml', import.meta.url));
 const WHERE = '.github/workflows/codeql.yml';
-const SCAN = "${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
+// The analysis's machine: javascript-typescript on the 8-core scan set, every other language on
+// the 2-core set, and an empty setting falling through to the next, both empty to GitHub's.
+const SCAN = "${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
+// The 2-core text every language ran on before; only the javascript analysis moves off it.
+const SCAN_2 = "${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
+const SETTINGS = ['SCAN_RUNNER_8', 'SCAN_RUNNER_2'];
+function escaped(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 const LANGUAGES = '${{ fromJSON(inputs.languages) }}';
 const LANGUAGE = '${{ matrix.language }}';
 const CATEGORY = '/language:${{ matrix.language }}';
@@ -367,6 +375,30 @@ function namedIn(expr, list) {
   const m = (typeof expr === 'string' ? expr : '').match(/^\$\{\{ contains\(fromJSON\(inputs\.languages\), '([^']*)'\) \}\}$/);
   return m ? list.some((l) => l.toLowerCase() === m[1].toLowerCase()) : null;
 }
+// The machine a language's analysis gets from a runs-on value, as GitHub evaluates the shapes
+// below (strings compared ignoring case; an empty setting is falsy; && and || give back an
+// operand), with `vars` the settings as the calling repository sees them; null for any other shape.
+// The shapes: ${{ vars.<A> || '<label>' }}, and
+// ${{ matrix.language == '<l>' && vars.<A> || vars.<B> || '<label>' }}.
+function machineFor(expr, language, vars) {
+  const s = typeof expr === 'string' ? expr : '';
+  const one = s.match(/^\$\{\{ vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
+  if (one) return vars[one[1]] || one[2];
+  const pick = s.match(/^\$\{\{ matrix\.language == '([^']*)' && vars\.([A-Z0-9_]+) \|\| vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
+  if (pick) return (language.toLowerCase() === pick[1].toLowerCase() && vars[pick[2]]) || vars[pick[3]] || pick[4];
+  return null;
+}
+// The settings as a calling repository may see them: both set, the 8-core one empty, both empty.
+const EIGHT = 'example-scan-8-core';
+const TWO = 'example-scan-2-core';
+const SEEN = [
+  { vars: { SCAN_RUNNER_8: EIGHT, SCAN_RUNNER_2: TWO }, want: (l) => (l === 'javascript-typescript' ? EIGHT : TWO), as: 'both settings set' },
+  { vars: { SCAN_RUNNER_8: '', SCAN_RUNNER_2: TWO }, want: () => TWO, as: 'SCAN_RUNNER_8 empty' },
+  { vars: { SCAN_RUNNER_8: '', SCAN_RUNNER_2: '' }, want: () => 'ubuntu-latest', as: 'both settings empty' },
+];
+// What the scan must keep scanning, every language the guard takes, each under the security-extended
+// suite: one dropped is the scan narrowed, whatever else the reader says of it.
+const NARROWED = 'the scan was narrowed';
 // Every list of the languages the guard takes a caller may name, each in the guard's order.
 const LISTS = ALLOWED.reduce((all, l) => [...all, ...all.map((x) => [...x, l])], [[]]).filter((x) => x.length);
 const ALL_SUCCEEDED = "${{ needs.analyze.result == 'success' }}";
@@ -377,14 +409,14 @@ function judgeShared(text) {
   let doc, top, live;
   try { ({ doc, top, live } = read(text)); } catch (e) { return [e.message]; }
 
-  // No secret, declared or read; one setting, SCAN_RUNNER_2, as the analysis job's machine. A
-  // block's body is read whole, its # lines included.
+  // No secret, declared or read; two settings, SCAN_RUNNER_8 and SCAN_RUNNER_2, as the analysis
+  // job's machine alone. A block's body is read whole, its # lines included.
   for (const { n, line, parts } of live) {
     if (parts.some((p) => A_SECRET.test(p.src))) no('a scan free of secrets', `line ${n} reads ${line}, and the shared scan declares no secret and reads none, so a caller never hands one to it`);
   }
   const machine = doc.getIn(['jobs', 'analyze', 'runs-on'], true);
   for (const { n, line, parts } of live) {
-    if (parts.some((p) => A_SETTING.test(p.src) && !(p.node === machine && machine.value === SCAN))) no('SCAN_RUNNER_2 as the only setting it reads', `line ${n} reads ${line}, and the shared scan reads no setting but SCAN_RUNNER_2, written ${SCAN} as the analysis job's machine`);
+    if (parts.some((p) => A_SETTING.test(p.src) && !(p.node === machine && machine.value === SCAN))) no(`${SETTINGS.join(' and ')} as the only settings it reads`, `line ${n} reads ${line}, and the shared scan reads no setting but ${SETTINGS.join(' and ')}, written ${SCAN} as the analysis job's machine`);
   }
   // No backslash inside a double-quoted value, where YAML decodes it as an escape (so a secret or a
   // setting could be spelled past the two rules above); a block's body is literal, and not read so.
@@ -422,7 +454,22 @@ function judgeShared(text) {
   // The analysis: one language per entry, read-only, on the scan machines, four steps.
   const a = top.jobs.analyze;
   if (!exactly(a, ANALYZE_KEYS)) no(`the analysis job holding exactly ${ANALYZE_KEYS.join(', ')}`, `it holds ${show(keysOf(a))}, and a key it does not name (an if:, an environment:, an env:) changes when or how it scans`);
-  if (a['runs-on'] !== SCAN) no(`${SCAN} as the analysis job's machine`, `it reads ${show(a['runs-on'])}, and the scan machines hold the analysis, GitHub's while the setting is empty`);
+  if (a['runs-on'] !== SCAN) no(`${SCAN} as the analysis job's machine`, `it reads ${show(a['runs-on'])}, and the scan machines hold the analysis, GitHub's while the settings are empty`);
+  // Which machine each language's analysis gets, for every way a caller may see the settings: the
+  // javascript analysis on the 8-core set, every other language on the 2-core set, an empty
+  // setting falling through.
+  for (const { vars, want, as } of SEEN) {
+    for (const l of ALLOWED) {
+      const got = machineFor(a['runs-on'], l, vars);
+      if (got === want(l)) continue;
+      if (got === null) { no(`a machine choice this test can read for ${l}`, `runs-on reads ${show(a['runs-on'])}`); break; }
+      if (l === 'javascript-typescript' && got === TWO) {
+        no(`the javascript-typescript analysis on the 8-core scan set, SCAN_RUNNER_8, with ${as}`, `the javascript analysis runs on the two-core scan machine: runs-on reads ${show(a['runs-on'])}, and that analysis sets the queue's pace there, short of processor`);
+      } else {
+        no(`the ${l} analysis on ${want(l)} with ${as}`, `runs-on reads ${show(a['runs-on'])}, which gives it ${show(got)}: javascript-typescript alone moves to the 8-core set, every other language stays on the 2-core set, and an empty setting falls through`);
+      }
+    }
+  }
   if (!same(a.permissions, { contents: 'read', actions: 'read' })) no('a read-only token on the analysis job, contents: read and actions: read alone', `it grants ${show(a.permissions)}, and a write token on a machine of ours sits within reach of whatever ran there before it, so the analysis uploads nothing`);
   if (!same(a.strategy, MATRIX)) no(`one analysis per language, the strategy exactly fail-fast: false and the matrix ${LANGUAGES}`, `its strategy reads ${show(a.strategy)}`);
   // Its first step refuses any language but the three, its second trusts dazzer-io for actions
@@ -435,6 +482,8 @@ function judgeShared(text) {
   if (guardHeader !== 'run: |') no('the language guard\'s script written as a literal block (run: |)', `its run: line reads ${show(guardHeader)}, and a folded > block is joined into one line, which turns exit 1 into words echo prints`);
   const takes = [...ALLOWED, ...OTHERS].filter((l) => typeof guard?.run === 'string' && guardStatus(guard.run, l) === 0);
   if (!same(takes, ALLOWED)) no(`a guard taking exactly ${ALLOWED.join(', ')}`, `run under bash, the analysis's first step takes ${show(takes)}, and any other language joins by its own decision, since build mode none for it may read the change's build files`);
+  const dropped = ALLOWED.filter((l) => !takes.includes(l));
+  if (dropped.length) no(`every language it scanned, ${ALLOWED.join(', ')}, still taken`, `${NARROWED}: run under bash, the analysis's first step refuses ${show(dropped)}`);
   // The trusted publishers: the second step, before the checkout, so it
   // reads nothing the change wrote; for actions alone; handed no token; its script run here.
   if (!exactly(trust, TRUST_KEYS) || trust?.name !== TRUST_NAME) {
@@ -505,6 +554,7 @@ function judgeShared(text) {
   if (!named || `.codeql/packages/${named[1]}/${named[2]}` !== PACK_DIR) no(`the option naming the pack the trusted-publisher step writes, ${PACK_NAME}@${PACK_VERSION}`, `for actions it names ${show(named ? `${named[1]}@${named[2]}` : options[0]?.[1])}`);
   if (!same(checkout?.with, { 'fetch-depth': '1', 'persist-credentials': 'false' })) no('a checkout of one commit keeping no credential (fetch-depth: 1, persist-credentials: false, and nothing else)', `the checkout takes ${show(checkout?.with)}`);
   if (!same(init?.with, { languages: LANGUAGE, 'build-mode': 'none', queries: 'security-extended' })) no('init with the language, build-mode none and the security-extended suite, and nothing else', `init takes ${show(init?.with)}`);
+  if (init?.with?.queries !== 'security-extended') no('the security-extended suite on every analysis', `${NARROWED}: init's queries read ${show(init?.with?.queries)}`);
   const aw = analyze?.with ?? {};
   if (!same(aw, { category: CATEGORY, upload: 'never', 'upload-database': 'false', output: RESULTS, 'post-processed-sarif-path': SARIF })) {
     no(`the analyze step with the category ${CATEGORY}, upload: never, upload-database: false and its two outputs, ${RESULTS} and ${SARIF}, and nothing else`, `analyze takes ${show(analyze?.with)}`);
@@ -537,6 +587,8 @@ function judgeShared(text) {
       no(`the upload of ${l}'s results under the matrix {"language":"${l}"}, agreeing with its category /language:${l} and its artifact codeql-sarif-${l}, the environment its analyses are stored under on main`, `its matrix reads ${show(send?.with?.matrix)}, its category ${show(send?.with?.category)} and its artifact ${show(fetch?.with?.name)}, and code scanning keeps one set of analyses per analysis key and environment, so another environment starts a new set and leaves the old one standing`);
     }
   });
+  const unsent = ALLOWED.filter((l) => !usteps.some((st) => actionOf(st) === `${CODEQL}upload-sarif` && st?.with?.category === `/language:${l}`));
+  if (unsent.length) no(`the results of every language it scanned, ${ALLOWED.join(', ')}, sent to code scanning`, `${NARROWED}: no upload sends ${show(unsent)}`);
   // What the upload sends for every list a caller may name: each named language once, in turn,
   // under its own category, from a folder no other language's results are fetched into.
   for (const list of LISTS) {
@@ -677,20 +729,29 @@ plant('a secret read by the checkout', (t) => t.replace(KEEP_NO_CREDENTIAL, `${K
 plant('a secret declared under workflow_call', (t) => t.replace('  workflow_call:\n', '  workflow_call:\n    secrets:\n      SCAN_TOKEN:\n        required: false\n'), /free of secrets in the shared scan \S+: line \d+ reads secrets:/);
 plant('the whole secrets context in an env at the top', ATOP(['env:', '  ALL: ${{ toJSON(secrets) }}']), /free of secrets in the shared scan \S+: line \d+ reads ALL: \$\{\{ toJSON\(secrets\) \}\}/);
 plant('a secret on a # line inside a | block of upload-artifact\'s input', intoWith('actions/upload-artifact', ['          compression-level: |', `            # ${SECRET}`]), /free of secrets in the shared scan \S+: line \d+ reads # \$\{\{ secrets\.SCAN_TOKEN \}\}/);
-// A setting other than SCAN_RUNNER_2.
-plant('the analysis on the other runner setting', (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ vars.OTHER_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_RUNNER_2 as the only setting it reads in the shared scan \S+: line \d+ reads runs-on: \$\{\{ vars\.OTHER_RUNNER_2/);
-plant('another setting read in a step', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}\n`), /SCAN_RUNNER_2 as the only setting it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
+// A setting other than SCAN_RUNNER_8 and SCAN_RUNNER_2.
+plant('the analysis on the other runner setting', (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ vars.OTHER_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_RUNNER_8 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads runs-on: \$\{\{ vars\.OTHER_RUNNER_2/);
+plant('another setting read in a step', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}\n`), /SCAN_RUNNER_8 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
+// The analysis's machine, language by language.
+const MACHINE_PINNED = new RegExp(`${escaped(SCAN)} as the analysis job's machine`);
+plant('the javascript-typescript leg on the 2-core text', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN_2}`), [MACHINE_PINNED, /the javascript-typescript analysis on the 8-core scan set, SCAN_RUNNER_8, with both settings set in the shared scan \S+: the javascript analysis runs on the two-core scan machine/]);
+plant('every language on the 8-core set', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ vars.SCAN_RUNNER_8 || 'ubuntu-latest' }}"), [MACHINE_PINNED, /the python analysis on example-scan-2-core with both settings set in the shared scan \S+: runs-on reads .*, which gives it example-scan-8-core/]);
+plant('another language moved to the 8-core set', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN.replace("'javascript-typescript'", "'python'")}`), [MACHINE_PINNED, /the javascript analysis runs on the two-core scan machine/, /the python analysis on example-scan-2-core with both settings set/]);
+plant('a machine expression of another shape', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || 'ubuntu-latest' || vars.SCAN_RUNNER_2 }}"), [MACHINE_PINNED, /a machine choice this test can read for actions/]);
+plant('the 8-core set with no fall-through for other languages', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_8 || 'ubuntu-latest' }}"), [MACHINE_PINNED, /the actions analysis on example-scan-2-core with both settings set/, /the javascript-typescript analysis on example-scan-2-core with SCAN_RUNNER_8 empty .*which gives it "?ubuntu-latest/]);
 // The analysis job.
 plant('a write on the analysis job', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}      security-events: write\n`), /read-only token on the analysis job/);
 plant('write-all on the analysis job', (t) => t.replace(ANALYZE_GRANT, '    permissions: write-all\n'), /read-only token on the analysis job/);
 plant('a skipped analysis (if: on the analysis job)', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}    if: false\n`), /the analysis job holding exactly name, runs-on/);
 plant('environment: on the analysis job', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}    environment: scan\n`), /the analysis job holding exactly name, runs-on/);
-plant('the analysis on a literal GitHub label', inJob('analyze', `    runs-on: ${SCAN}`, '    runs-on: ubuntu-latest'), /\$\{\{ vars\.SCAN_RUNNER_2 \|\| 'ubuntu-latest' \}\} as the analysis job's machine/);
+plant('the analysis on a literal GitHub label', inJob('analyze', `    runs-on: ${SCAN}`, '    runs-on: ubuntu-latest'), MACHINE_PINNED);
 plant('fail-fast on the analysis', inJob('analyze', '      fail-fast: false', '      fail-fast: true'), /one analysis per language, the strategy exactly/);
 plant('a fifth step on the analysis', ((t) => t.replace('          retention-days: 7\n', '          retention-days: 7\n\n      - name: Extra\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n')), /the analysis's steps, exactly actions\/checkout/);
 plant('env: on a step of the analysis', (t) => t.replace('      - name: Initialize CodeQL\n', '      - name: Initialize CodeQL\n        env:\n          CODEQL_EXTRACTOR_JAVASCRIPT_OPTION_SKIP_TYPES: "true"\n'), /step github\/codeql-action\/init of the analysis holding exactly name, uses, with/);
 plant('a checkout keeping its credential', (t) => t.replace(KEEP_NO_CREDENTIAL, '          persist-credentials: true\n'), /a checkout of one commit keeping no credential/);
-plant('a narrower query suite', (t) => t.replace('queries: security-extended', 'queries: security-and-quality-lite'), /security-extended suite/);
+plant('a narrower query suite', (t) => t.replace('queries: security-extended', 'queries: security-and-quality-lite'), [/security-extended suite/, /the security-extended suite on every analysis in the shared scan \S+: the scan was narrowed/]);
+plant('the query suite dropped', (t) => t.replace('          queries: security-extended\n', ''), [/the security-extended suite on every analysis in the shared scan \S+: the scan was narrowed: init's queries read undefined/]);
+plant('javascript-typescript dropped from the scan', (t) => t.replace('  actions | javascript-typescript | python) ;;', '  actions | python) ;;'), [/a guard taking exactly/, /every language it scanned, actions, javascript-typescript, python, still taken in the shared scan \S+: the scan was narrowed: .* refuses \["javascript-typescript"\]/]);
 plant('an init config file', intoWith(`${CODEQL}init`, ['          config-file: ./.github/codeql.yml']), /security-extended suite, and nothing else/);
 plant('the analyze step uploading on its own', (t) => t.replace('          upload: never\n', '          upload: always\n'), /the analyze step with the category/);
 plant('another category on the analyze step', (t) => t.replace(`          category: ${CATEGORY}\n          upload: never`, `          category: /scan:\${{ matrix.language }}\n          upload: never`), /the analyze step with the category \/language:/);
@@ -706,7 +767,7 @@ plant('the upload not waiting on the analysis', inJob('upload', '    needs: anal
 plant('a matrix on the upload again', inJob('upload', '    needs: analyze', `    needs: analyze\n    strategy:\n      fail-fast: false\n      matrix:\n        language: ${LANGUAGES}`), /the upload job holding exactly name, needs, if, runs-on, timeout-minutes, permissions, steps in the shared scan \S+: it holds .*strategy/);
 plant('the upload named per language', inJob('upload', `    name: ${UPLOAD_NAME}`, `    name: ${UPLOAD_NAME} (\${{ inputs.languages }})`), /Upload CodeQL results as the upload job's name, one fixed name, whatever languages a caller names/);
 plant('a checkout on the upload', (t) => t.replace('      - name: Fetch the results of actions\n', '      - name: Check out\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n\n      - name: Fetch the results of actions\n'), /the upload's steps, exactly actions\/download-artifact/);
-plant('python\'s upload dropped', (t) => { const all = t.split('\n'); const at = all.indexOf('      - name: Upload the results of python under its category'); if (at < 0) return t; let end = at + 1; while (end < all.length && all[end] !== '') end++; return [...all.slice(0, at), ...all.slice(end + 1)].join('\n'); }, [/the upload's steps, exactly actions\/download-artifact, github\/codeql-action\/upload-sarif, actions\/download-artifact/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn/]);
+plant('python\'s upload dropped', (t) => { const all = t.split('\n'); const at = all.indexOf('      - name: Upload the results of python under its category'); if (at < 0) return t; let end = at + 1; while (end < all.length && all[end] !== '') end++; return [...all.slice(0, at), ...all.slice(end + 1)].join('\n'); }, [/the upload's steps, exactly actions\/download-artifact, github\/codeql-action\/upload-sarif, actions\/download-artifact/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn/, /the scan was narrowed: no upload sends \["python"\]/]);
 plant('the upload of python on a push alone', (t) => t.replace(`      - name: Upload the results of python under its category\n        if: ${NAMED('python')}\n`, '      - name: Upload the results of python under its category\n        if: github.event_name == \'push\'\n'), [/the fetch and the upload of python's results running when the caller names python/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn, .*: it sends \[\]/]);
 plant('the upload of python when the caller names actions', (t) => t.replace(`      - name: Upload the results of python under its category\n        if: ${NAMED('python')}\n`, `      - name: Upload the results of python under its category\n        if: ${NAMED('actions')}\n`), /the upload sending, for a caller naming \["actions"\], exactly \["\/language:actions"\] in turn, .*: it sends \["\/language:actions","\/language:python"\]/);
 plant('the fetch of actions with no if:', (t) => t.replace(`      - name: Fetch the results of actions\n        if: ${NAMED('actions')}\n`, '      - name: Fetch the results of actions\n'), /step actions\/download-artifact of the upload holding exactly name, if, uses, with/);

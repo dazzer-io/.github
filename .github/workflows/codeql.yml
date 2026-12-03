@@ -75,13 +75,17 @@
 #     change to them is reviewed.
 #
 # WHY IT IS SPLIT IN THREE: analyze, upload and complete.
-#   - analyze runs on the scan machines, by ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}, so an
-#     empty setting keeps it on GitHub's computers. A called workflow reads its
+#   - analyze runs on the scan machines, by
+#     ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}:
+#     javascript-typescript on the 8-core scan set, since its analysis, short of processor on the
+#     2-core set, set the merge queue's pace; every other language, done in about a minute, on the
+#     2-core set. An empty SCAN_RUNNER_8 falls through to the 2-core set, as before it existed, and
+#     both empty keep it on GitHub's computers. A called workflow reads its
 #     caller's variables (docs.github.com, Variables reference: "For reusable workflows, the
-#     variables from the caller workflow's repository are used."), so the setting resolves as the
-#     calling repository sees it, and a repository the setting is not visible to scans on GitHub's.
-#     That setting is the organisation's unless the calling repository sets a variable of the same
-#     name: GitHub reads a repository variable SCAN_RUNNER_2 ahead of the organisation's, so that
+#     variables from the caller workflow's repository are used."), so the settings resolve as the
+#     calling repository sees them, and a repository they are not visible to scans on GitHub's.
+#     Each setting is the organisation's unless the calling repository sets a variable of the same
+#     name: GitHub reads a repository variable ahead of the organisation's, so that
 #     repository's admin can point its scan at any label. What keeps a repository from moving its
 #     scan onto machines that run changes' own code is the runner groups' repository lists, and
 #     nothing in this file: a label reaches only a set whose group admits the repository, so the
@@ -137,9 +141,10 @@
 # required workflow rule, kept in a private repository, refuses any other caller.
 #
 # test/codeql-shared.test.mjs pins what is scanned and what each job holds, line for line where it
-# matters: a read-only job runs on ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }} exactly and holds no
-# secret; the write-token job and the final check run on GitHub's standard label written literally
-# and read no setting; and it runs codeql/decide.mjs against a stand-in API.
+# matters: a read-only job runs on the scan machines' expression above exactly, the javascript
+# analysis on the 8-core set and every other language on the 2-core set, and holds no secret;
+# the write-token job and the final check run on GitHub's standard label written literally and
+# read no setting; and it runs codeql/decide.mjs against a stand-in API.
 name: CodeQL
 
 on:
@@ -157,7 +162,7 @@ permissions: {}
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     # The slowest analysis on record was a javascript-typescript analysis of main, 1165 s on
     # GitHub's 2-core ubuntu-latest; the limit is about twice that, since the scan machines fetch
     # the CodeQL bundle GitHub's image already holds.

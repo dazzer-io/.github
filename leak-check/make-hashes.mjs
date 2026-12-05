@@ -1,24 +1,28 @@
-// Makes the leak check's one-way hash list (read by hashes.mjs). It reads the organisation's private
-// and internal repository names live with the caller's own GitHub sign-in (gh), and the people's names
-// and addresses from a names file whose path is given, kept outside every repository. It writes a fresh
-// salt and only salted hashes, made by hashes.mjs's oneWay so the scanner matches them, sorted so the order tells nothing,
-// and it never prints a plain name: what it says is counts and places only.
+// Makes the leak check's keyed one-way hash list (read by hashes.mjs). It reads the organisation's
+// private and internal repository names live with the caller's own GitHub sign-in (gh), and the key,
+// the people's names and addresses from a names file whose path is given, kept outside every
+// repository. It writes only hashes made under the key by hashes.mjs's oneWay, so the scanner matches
+// them, sorted so the order tells nothing, with keyCheck (hashes.mjs) so a wrong key is refused,
+// and no salt: without the key the list confirms no guess.
+// It never prints a plain name or the key: what it says is counts and places only.
 //
 //   node leak-check/make-hashes.mjs --names <names.json> --out <hashes.json> [--org <org>]
-//   node leak-check/make-hashes.mjs --check --hashes <hashes.json> [--org <org>]
+//   node leak-check/make-hashes.mjs --check --hashes <hashes.json> --names <names.json> [--org <org>]
 //
-// The names file is JSON: { "people": ["..."], "addresses": ["..."] }.
+// The names file is JSON: { "key": "...", "people": ["..."], "addresses": ["..."] }, its key the same
+// value as the organisation secret LEAK_CHECK_KEY, at least 32 characters.
 // --check reads the repository list again and exits 1, saying "a private repository name has no hash",
 // while any private or internal repository's name is missing from the list.
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { oneWay, loadList } from './hashes.mjs';
+import { keyCheck, oneWay, loadList, NO_KEY } from './hashes.mjs';
 
 export const MISSING = 'a private repository name has no hash';
 const ORG = 'dazzer-io';
+// A key shorter than this could be found by trying keys against a guessed name.
+const KEY_LENGTH = 32;
 
 // The organisation's repositories as [{ name, visibility }], read with the caller's gh sign-in.
 export async function ghRepositories(org) {
@@ -47,7 +51,9 @@ function readNames(file) {
   let names;
   try { names = JSON.parse(raw); } catch { throw new Error(`the names file ${file} is not JSON`); }
   if (names === null || typeof names !== 'object' || Array.isArray(names)) throw new Error(`the names file ${file} is not an object holding people, addresses`);
-  const out = {};
+  if (typeof names.key !== 'string' || names.key.length < KEY_LENGTH) throw new Error(`${NO_KEY}: the names file ${file} holds no key of at least ${KEY_LENGTH} characters`);
+  if (names.key !== names.key.trim()) throw new Error(`${NO_KEY}: the key in the names file ${file} begins or ends with a space or a line break; take it out, never trimmed, as the organisation secret must match`);
+  const out = { key: names.key };
   for (const kind of ['people', 'addresses']) {
     const list = names[kind] ?? [];
     if (!Array.isArray(list)) throw new Error(`${kind} in the names file is not a list`);
@@ -58,8 +64,8 @@ function readNames(file) {
   return out;
 }
 
-// Each name hashed with the list's salt (never map(oneWay): its index would become the salt).
-const hashed = (names, salt) => [...new Set(names.map((n) => oneWay(n, salt)))].sort();
+// Each name hashed under the key (never map(oneWay): its index would become the key).
+const hashed = (names, key) => [...new Set(names.map((n) => oneWay(n, key)))].sort();
 
 async function privateRepositories(listRepositories, org) {
   const repos = await listRepositories(org);
@@ -83,23 +89,23 @@ export async function main(argv, { listRepositories = ghRepositories, out = cons
   }
   try {
     if (check) {
-      if (!hashesFile) { err('--check needs --hashes <hashes.json>'); return 2; }
-      const { salt, repositories: have } = loadList(hashesFile);
+      if (!hashesFile || !names) { err('--check needs --hashes <hashes.json> and --names <names.json>, for the key'); return 2; }
+      const { key } = readNames(names);
+      const { repositories: have } = loadList(hashesFile, key);
       const repos = await privateRepositories(listRepositories, org);
-      const missing = repos.filter((n) => !have.has(oneWay(n, salt))).length;
+      const missing = repos.filter((n) => !have.has(oneWay(n, key))).length;
       if (missing) { err(`${MISSING}: ${missing} of ${repos.length} private or internal repositories of ${org}; make the list again`); return 1; }
       out(`every one of ${repos.length} private or internal repositories of ${org} has a hash`);
       return 0;
     }
-    if (!names || !outFile) { err('give --names <names.json> and --out <hashes.json>, or --check --hashes <hashes.json>'); return 2; }
+    if (!names || !outFile) { err('give --names <names.json> and --out <hashes.json>, or --check --hashes <hashes.json> --names <names.json>'); return 2; }
     const people = readNames(names);
     const repos = await privateRepositories(listRepositories, org);
-    // A fresh salt for each list, written beside the hashes as hashes.mjs reads it.
-    const salt = randomBytes(16).toString('hex');
-    const list = { salt, repositories: hashed(repos, salt), people: hashed(people.people, salt), addresses: hashed(people.addresses, salt) };
+    const { key } = people;
+    const list = { keyCheck: keyCheck(key), repositories: hashed(repos, key), people: hashed(people.people, key), addresses: hashed(people.addresses, key) };
     writeFileSync(outFile, `${JSON.stringify(list, null, 2)}\n`);
-    loadList(outFile);
-    out(`wrote ${outFile}: ${list.repositories.length} repositories, ${list.people.length} people, ${list.addresses.length} addresses, as one-way hashes`);
+    loadList(outFile, key);
+    out(`wrote ${outFile}: ${list.repositories.length} repositories, ${list.people.length} people, ${list.addresses.length} addresses, as one-way hashes under the key`);
     return 0;
   } catch (e) {
     err(e.message);

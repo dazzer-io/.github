@@ -8,13 +8,14 @@
 // in every decoding that could show a name, and named; a file it could not open is named and
 // counted unread, and refuses the run; a run that read no file refuses as "read nothing"; a ref the
 // fetch could not serve is unknown with its name, never zero findings; and with no one-way hash
-// list it stops before reading anything. No output repeats a name it found: a finding is told by
-// file, line, kind and the one-way hash it matched, and a path or ref holding a name is printed
-// with that segment "[hidden]".
+// list, or no key to read it with (LEAK_CHECK_KEY), it stops before reading anything. No output
+// repeats a name it found: a finding is told by file, line, kind and the one-way hash it matched,
+// and a path or ref holding a name is printed with that segment "[hidden]".
 //
 // From the command line:
 //   node leak-check/scan.mjs --hashes <hashes.json> [--known <known.json>] [--repository <owner/name>]
 //                            [--owner <owner>] [--root <folder>] [--refs <remote>] [<file>...]
+// The list is keyed: the key is read from the environment, LEAK_CHECK_KEY, never from an argument.
 // With no files named it reads every file git tracks under --root. It exits 1 on a refused hash
 // list or known-findings list, on a new finding in the files or their names, on a file it could
 // not open, or when it read no file (verdict decides both what it prints and its exit); findings
@@ -89,8 +90,8 @@ const HOST = /(?<![A-Za-z0-9._%+@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\
 // A host and each parent domain of it holding at least one dot: cdn.eu.example.org, eu.example.org, example.org.
 const parents = (host) => { const l = host.split('.'); return l.slice(0, -1).map((_, i) => l.slice(i).join('.')); };
 
-// A matcher over the loaded list (hashes.loadList): match(text, path) gives the findings in text as
-// [{ path, line, kind, hash }], one per line, kind and hash. A private repository is matched as
+// A matcher over the loaded list (hashes.loadList), hashing under its key: match(text, path) gives
+// the findings in text as [{ path, line, kind, hash }], one per line, kind and hash. A private repository is matched as
 // <owner>/<name>, or alone when its name holds a hyphen (so a name that is also a word is matched
 // only beside its owner); a person as two or three words in a row, in any case and across a line
 // break; an address whole or by its domain, unless it is one of the role addresses, and a listed
@@ -100,10 +101,10 @@ const parents = (host) => { const l = host.split('.'); return l.slice(0, -1).map
 // [{ path, line: 0, kind, hash, in: 'name' }].
 // match.hide(path) gives the path to print: each segment a private name touches is "[hidden]".
 export function matcher(list, { roles = [], owner = 'dazzer-io' } = {}) {
-  const salt = list.salt ?? '';
+  const { key } = list;
   const roleSet = new Set(roles.map((r) => r.trim().toLowerCase()));
   const hashOf = new Map();
-  const hash = (s) => { let h = hashOf.get(s); if (h === undefined) { h = oneWay(s, salt); hashOf.set(s, h); } return h; };
+  const hash = (s) => { let h = hashOf.get(s); if (h === undefined) { h = oneWay(s, key); hashOf.set(s, h); } return h; };
   const ownerAt = new RegExp(`(?<![\\w.-])${escape(owner)}/([A-Za-z0-9._-]+)`, 'gi');
   // Every hit in normalised text, as { kind, hash, start, end }.
   const hits = (text) => {
@@ -385,7 +386,7 @@ async function run(argv, say, setHide) {
     else paths.push(a);
   }
   let list;
-  try { list = loadList(opt.hashes ?? '(no --hashes given)'); } catch (e) { say(data(e.message), true); return 1; }
+  try { list = loadList(opt.hashes ?? '(no --hashes given)', process.env.LEAK_CHECK_KEY); } catch (e) { say(data(e.message), true); return 1; }
   setHide(matcher(list, { owner: opt.owner }).hide);
   let known = { roles: [], findings: [] };
   try { if (opt.known !== undefined) known = loadKnown(opt.known); } catch (e) { say(data(e.message), true); return 1; }
@@ -421,12 +422,14 @@ async function run(argv, say, setHide) {
 }
 
 // The one exit point: every line the run says is printed through hide (and through the
-// arguments' own removal), so no message can print a private name the list holds, however it
-// was built. A run that throws is said as having stopped, without its message.
+// arguments' and the key's own removal), so no message can print a private name the list holds,
+// however it was built. A run that throws is said as having stopped, without its message.
 async function main(argv) {
   const out = [];
   let hide = (s) => s;
   const given = argv.filter((a, i) => i > 0 && ['--hashes', '--known', '--root', '--refs'].includes(argv[i - 1]) && a.length >= 8);
+  // The key is never printed either, whatever message might come to hold it.
+  if (process.env.LEAK_CHECK_KEY?.length >= 8) given.push(process.env.LEAK_CHECK_KEY);
   const scrub = (line) => given.reduce((l, a) => l.split(a).join('<argument>'), hide(line));
   let code;
   try {

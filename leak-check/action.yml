@@ -1,13 +1,18 @@
 # Leak check: reads every file the caller's checkout tracks and the tip of every branch, tag and
 # pull request ref the remote serves for private repository names, private people's names and
-# private addresses, held only as one-way hashes (hashes.json beside this file). A finding in the
-# files that known.json does not accept fails the step; findings on refs are counted apart and
-# fail nothing, since a change cannot remove them. Each run records one notice titled
-# "Leak check" with its counts. The step reads code alone: the calling job grants contents: read
-# and checks the repository out first; the action adds no grant and reads no secret.
+# private addresses, held only as one-way hashes keyed with the organisation's key (hashes.json
+# beside this file). A finding in the files that known.json does not accept fails the step;
+# findings on refs are counted apart and fail nothing, since a change cannot remove them. Each run
+# records one notice titled "Leak check" with its counts. The calling job grants contents: read,
+# checks the repository out first and hands the key (the secret LEAK_CHECK_KEY) as the key input;
+# the action adds no grant and reads no other secret. GitHub hands no secret to a pull request from
+# a fork, so there the key is empty and the step stops red, saying why.
 name: Leak check
 description: Refuses a change that adds a private name, held only as a one-way hash, and records the counts of files and refs read.
 inputs:
+  key:
+    description: The key the hash list is made with, the organisation secret LEAK_CHECK_KEY. Empty stops the step red.
+    required: true
   hashes:
     description: The one-way hash list to match against. Empty reads hashes.json beside this action.
     required: false
@@ -42,7 +47,12 @@ runs:
         LEAK_ACTION: ${{ github.action_path }}
         LEAK_REPOSITORY: ${{ github.repository }}
         LEAK_OWNER: ${{ github.repository_owner }}
+        LEAK_CHECK_KEY: ${{ inputs.key }}
       run: |
+        if [ -z "$LEAK_CHECK_KEY" ]; then
+          echo "::error title=Leak check::no key: the key input is empty, so the keyed list cannot be read. A pull request from a fork is handed no secret by GitHub; the check runs on a branch of this repository, or the calling job passes the secret LEAK_CHECK_KEY as key."
+          exit 1
+        fi
         node "$LEAK_ACTION/scan.mjs" \
           --hashes "${LEAK_HASHES:-$LEAK_ACTION/hashes.json}" \
           --known "${LEAK_KNOWN:-$LEAK_ACTION/known.json}" \

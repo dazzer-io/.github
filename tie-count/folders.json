@@ -1,0 +1,76 @@
+{
+  "about": "Each judged repository's cloud folders, its plug families and its named exceptions. It lives here, beside the guard, and never in a calling repository, so a change cannot exempt itself. A repository not named here is skipped with a line naming it until its folders are mapped.",
+  "owner": "dazzer-io",
+  "names": {
+    "gcp": "google",
+    "google": "google",
+    "aws": "aws",
+    "s3": "aws",
+    "azure": "azure"
+  },
+  "repositories": {
+    "dazzer": {
+      "setup": [
+        {
+          "folder": "infra/clouds/<cloud>/",
+          "shared": [
+            {
+              "name": "sign-in",
+              "reason": "the release's one sign-in chooser: it names each cloud's own sign-in, one step a cloud, and runs only the one the release chose"
+            }
+          ],
+          "reason": "each cloud's setup, one folder a cloud"
+        }
+      ],
+      "families": [
+        { "path": "packages/db/src/sign-in/adapters/", "wrappers": ["packages/db/src/connect.mjs"], "reason": "the database sign-in, one plug a way of signing in" },
+        { "path": "packages/graph/scripts/run-reporter/adapters/", "wrappers": ["packages/graph/scripts/run-reporter-server.ts"], "reason": "the run reporter's inbox, one plug a way runs arrive" },
+        { "path": "packages/graph/src/lib/ai/adapters/", "wrappers": ["packages/graph/src/lib/ai/registry.ts"], "reason": "the AI plugs, loaded by the registry alone" },
+        { "path": "packages/graph/src/lib/queue/adapters/", "wrappers": ["packages/graph/src/lib/task-queue.ts"], "reason": "the task queue, one plug a queue" },
+        { "path": "packages/graph/src/lib/secrets/adapters/", "wrappers": ["packages/graph/src/lib/secrets/index.ts"], "reason": "the secrets reader, one plug a store" },
+        { "path": "packages/oauth-cli/src/lib/send/adapters/", "wrappers": ["packages/oauth-cli/src/lib/send.ts"], "reason": "the command-line tool's upload, one plug a way of sending" },
+        { "path": "packages/shared/src/files/adapters/", "wrappers": ["packages/shared/src/files/index.ts"], "reason": "the stored files, one plug a store" },
+        { "path": "packages/shared/src/observability/adapters/", "wrappers": ["packages/shared/src/observability/cloud-trace.ts", "packages/shared/src/observability/logger.ts"], "reason": "traces and log fields, one plug a collector; the trace sink and the logger each choose theirs" },
+        { "path": "packages/shared/src/platform/adapters/", "wrappers": ["packages/shared/src/platform/index.ts"], "reason": "the platform a service runs on, one plug a platform" },
+        { "path": "scripts/lib/logs/adapters/", "wrappers": ["scripts/lib/logs/index.mjs"], "reason": "the logs reader, one plug a store" },
+        { "path": "scripts/lib/release-words/adapters/", "wrappers": ["scripts/lib/release-words/index.mjs"], "reason": "each cloud's words for the release's guards, one plug a provider" },
+        { "path": "services/voice-prints/stores/adapters/", "wrappers": ["services/voice-prints/stores/__init__.py"], "reason": "the voice prints' store, one plug a store" }
+      ],
+      "exceptions": [
+        {
+          "path": "scripts/lib/tenant-markers.mjs",
+          "lines": ["lineStarts: [\"\\\"assertion.sub.startsWith('arn:aws:iam::\"],"],
+          "reason": "the vendor-id guard's own entry for the trust link between two clouds: it names Amazon's role prefix to find it"
+        }
+      ]
+    },
+    "runners": {
+      "setup": [
+        { "folder": "clouds/<cloud>/", "reason": "each cloud's machines, steps and settings, one folder a cloud" },
+        { "folder": "infra/", "cloud": "google", "reason": "Google's own setup root: the plan guard maps it to Google's providers and Google's settings name only what it holds" }
+      ],
+      "exceptions": [
+        {
+          "path": "bin/plan-guard.mjs",
+          "lines": ["'registry.opentofu.org/hashicorp/google',", "'registry.opentofu.org/hashicorp/aws',"],
+          "reason": "the plan guard's provider allow-list: it names each root's providers to refuse any other"
+        }
+      ]
+    },
+    "scheduler": {},
+    "checks": {},
+    ".github": {
+      "unread": [
+        { "path": "tie-count/table.json", "reason": "this guard's own word list" },
+        { "path": "tie-count/folders.json", "reason": "this guard's own map, whose exceptions quote the lines they pass over" }
+      ],
+      "exceptions": [
+        {
+          "path": "security-scan/person-tokens.mjs",
+          "lines": ["'google-github-actions/release-please-action', 'ad-m/github-push-action', 'endbug/add-and-commit',"],
+          "reason": "the person-token guard's list of actions that talk only to GitHub: it names Google's release action to recognise it"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,56 @@
+# Tie count: refuses a change that adds a new line tied to one cloud (Google, Amazon or Azure) outside
+# that cloud's own folder, or another cloud's words inside it. It reads every file git tracks at the
+# change's head and where the head meets the branch it targets, counts both with this action's own
+# table.json and folders.json (the copy at the commit the caller pinned, never the change's), and
+# fails the step when any cloud's count rises, naming each new line. It needs no ledger in the
+# calling repository. The calling job grants contents: read and checks the change out first, with
+# persist-credentials: false; the step fetches the base itself with the job's token, handed to that
+# one fetch alone, so a checkout one commit deep is enough.
+name: Tie count
+description: Refuses a change that adds a new line tied to one cloud, naming each new line.
+inputs:
+  base:
+    description: The branch or commit the change targets. Empty on any other event, which skips the count.
+    required: false
+    default: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+  path:
+    description: The checkout to read. Empty reads the workspace.
+    required: false
+    default: ''
+  table:
+    description: The word list to count with. Empty reads table.json beside this action.
+    required: false
+    default: ''
+  folders:
+    description: The repositories' cloud folders and exceptions. Empty reads folders.json beside this action.
+    required: false
+    default: ''
+  token:
+    description: The token the base is fetched with; the job's own token, which needs contents read.
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+
+    - name: Count the lines tied to one cloud, here and at the base
+      shell: bash
+      env:
+        TIE_ACTION: ${{ github.action_path }}
+        TIE_BASE: ${{ inputs.base }}
+        TIE_PATH: ${{ inputs.path }}
+        TIE_TABLE: ${{ inputs.table }}
+        TIE_FOLDERS: ${{ inputs.folders }}
+        TIE_REPOSITORY: ${{ github.repository }}
+        TIE_COUNT_TOKEN: ${{ inputs.token }}
+      run: |
+        node "$TIE_ACTION/count.mjs" \
+          --root "${TIE_PATH:-$GITHUB_WORKSPACE}" \
+          --repository "$TIE_REPOSITORY" \
+          --base "$TIE_BASE" \
+          --table "${TIE_TABLE:-$TIE_ACTION/table.json}" \
+          --folders "${TIE_FOLDERS:-$TIE_ACTION/folders.json}"

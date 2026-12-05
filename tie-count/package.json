@@ -1,0 +1,11 @@
+{
+  "name": "@dazzer-io/tie-count",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Counts the lines tied to one cloud at two commits and refuses a rise. Installed at a pinned commit of this folder; never published.",
+  "license": "MIT",
+  "exports": {
+    ".": "./count.mjs",
+    "./table.json": "./table.json"
+  }
+}

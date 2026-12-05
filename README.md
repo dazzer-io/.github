@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/logo-dark.svg">
+  <img src="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/logo-light.svg" alt="Dazzer" height="48">
+</picture>
+
 # dazzer-io/.github
 
 This repository is the public home of three things for Dazzer's GitHub organisation:
@@ -19,7 +24,8 @@ To report a security problem, follow [SECURITY.md](SECURITY.md); please do not o
 | Security scan | `.github/workflows/security-scan.yml`, `security-scan/` | Scans only what a change brings in: dependency advisories, leaked secrets, static analysis, and workflows that sign in to GitHub with a person's token. See [security-scan/README.md](security-scan/README.md). |
 | Engineer review | `.github/workflows/engineer-review.yml`, `engineer-review/` | Sets the commit status `Engineer review`, pending until a person who may merge has recorded a review of the pull request's head commit. See [engineer-review/README.md](engineer-review/README.md). |
 | Leak check | `leak-check/` | Refuses a change that adds a private name, held only as a one-way hash. See [leak-check/README.md](leak-check/README.md). |
-| Decide tests | `.github/workflows/decide-tests.yml` | Runs the leak check and this repository's own tests on every pull request. |
+| Checklist | `checklist/` | Reads a repository against the public repository checklist and prints `checklist: N of M`, failing on an item that is on and fails. An item is switched on, off or later, with its reason, in `checklist/items.json`. |
+| Decide tests | `.github/workflows/decide-tests.yml` | Runs the leak check, the checklist and this repository's own tests on every pull request. |
 
 Every workflow here grants its token nothing at the top (`permissions: {}`), each job names the
 least it needs, and every action is pinned by its full commit id.

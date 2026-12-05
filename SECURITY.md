@@ -13,6 +13,7 @@ Please report security problems privately, never in a public issue, pull request
 3. Fill in the form and submit it. Only you and the repository's maintainers can see the report.
 
 If you are unsure which repository the problem belongs to, report it on the one you found it in.
+If you cannot use GitHub's form, write to security@dazzer.io instead; the same promises below apply.
 
 ## What to include
 

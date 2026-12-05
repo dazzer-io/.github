@@ -210,3 +210,56 @@ test('a private repository is found in prose through the one-way list alone', ()
   assert.ok(!misses.length, misses.join('\n'));
   assert.ok(match('dazzer-io/brackwater').every((h) => /^[0-9a-f]{64}$/.test(h)), 'Could not find the finding told by its hash alone');
 });
+
+// The front page a stranger meets on github.com/dazzer-io: the brand files, the profile that opens
+// with the logo, the line and the signature picture, and the mailboxes the community files name.
+// The profile names its pictures by their raw address on main, because the organisation page
+// renders the README outside this repository's folders.
+const RAW = 'https://raw.githubusercontent.com/dazzer-io/.github/main/';
+const BRAND_SVG = ['brand/logo-light.svg', 'brand/logo-dark.svg', 'brand/mark.svg', 'brand/team-memory-light.svg', 'brand/team-memory-dark.svg'];
+const LINE = 'Say it in Claude. Find it in GPT.';
+const FRONT_FAULT = 'the profile page lacks the logo, the line or the picture, or a community file lacks its mailbox';
+
+test('the front page holds the brand files, a profile that opens with the logo, the line and the signature picture, and the community files name their mailboxes', () => {
+  const misses = [];
+  for (const f of [...BRAND_SVG, 'brand/share.png', 'brand/README.md']) if (!existsSync(at(f))) misses.push(`Could not find ${f}`);
+  for (const f of BRAND_SVG) {
+    const t = text(f);
+    if (t === null) continue;
+    if (!/^(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[\d.\s-]+"/.test(t.trim()) || !/<\/svg>\s*$/.test(t)) misses.push(`Could not find ${f} as an SVG with a viewBox`);
+    // GitHub shows an SVG as an image: it loads no font and no outside file, so the logo's word is drawn.
+    if (/^brand\/(?:logo|mark)/.test(f)) {
+      if (/<text\b/.test(t)) misses.push(`Could not find ${f} free of <text>: its word must be drawn as outlines`);
+      if (/(?:href|src|url\()\s*=?\s*["']?(?:https?:)?\/\//i.test(t) || /@import/.test(t)) misses.push(`Could not find ${f} free of an outside reference`);
+    }
+  }
+  if (existsSync(at('brand/share.png'))) {
+    const png = readFileSync(at('brand/share.png'));
+    const isPng = png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && png.toString('latin1', 12, 16) === 'IHDR';
+    const size = isPng ? `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` : 'not a PNG';
+    if (size !== '1280x640') misses.push(`Could not find brand/share.png as a 1280x640 PNG: it reads ${size}`);
+  }
+  const profile = text('profile/README.md');
+  if (profile === null) misses.push('Could not find profile/README.md');
+  else {
+    const lines = profile.trimEnd().split('\n').length;
+    if (lines > 22) misses.push(`Could not find profile/README.md at most 22 lines long: it has ${lines}`);
+    const first = profile.indexOf('<picture>');
+    // A centred picture needs one wrapper around it; nothing else may come before the logo.
+    if (first < 0 || !/^(?:<(?:div|p) align="center">)?$/.test(profile.slice(0, first).trim())) misses.push('Could not find profile/README.md opening with a <picture>');
+    for (const w of [
+      `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/logo-dark.svg">`, `<img src="${RAW}brand/logo-light.svg" alt="Dazzer"`,
+      `**${LINE}**`,
+      `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/team-memory-dark.svg">`, `<img src="${RAW}brand/team-memory-light.svg" alt="`,
+      'support@dazzer.io', 'https://github.com/dazzer-io/.github/blob/main/SECURITY.md', 'MIT',
+    ]) if (!profile.includes(w)) misses.push(`Could not find profile/README.md saying ${w}`);
+    for (const [, f] of profile.matchAll(new RegExp(`${RAW.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}([\\w./-]+)`, 'g'))) if (!existsSync(at(f))) misses.push(`Could not find ${f}, which profile/README.md shows`);
+  }
+  for (const [f, mailbox] of [['SECURITY.md', 'security@dazzer.io'], ['CONTRIBUTING.md', 'support@dazzer.io'], ['.github/ISSUE_TEMPLATE/config.yml', 'support@dazzer.io']]) {
+    const t = text(f);
+    if (t !== null && !t.includes(mailbox)) misses.push(`Could not find ${f} naming ${mailbox}`);
+  }
+  const brand = text('brand/README.md');
+  if (brand !== null) for (const w of ['logo-light.svg', 'logo-dark.svg', 'mark.svg', 'team-memory-light.svg', 'team-memory-dark.svg', 'share.png', 'trademarks of Dazzer']) if (!brand.includes(w)) misses.push(`Could not find brand/README.md saying ${w}`);
+  assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines: ${FRONT_FAULT})`);
+});

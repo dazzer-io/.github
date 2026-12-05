@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 360" width="880" height="360" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title>Monday in Claude, Maya says every new vendor gets a check before approval, and it is saved to the team's Dazzer. Thursday in ChatGPT, Sam asks whether to approve Acme Supplies and hears: not yet, Maya set a vendor check before approval on Monday.</title>
+<rect width="880" height="360" rx="16" fill="#1c1917"/>
+<g>
+<rect x="24.5" y="24.5" width="356" height="262" rx="14" fill="#292524" stroke="#44403c"/>
+<text x="48" y="60" font-size="16" fill="#a8a29e">Monday · Claude</text>
+<text x="48" y="100" font-size="17" font-weight="600" fill="#fafaf9">Maya</text>
+<text font-size="19" fill="#fafaf9"><tspan x="48" y="132">From now on, every new vendor</tspan><tspan x="48" y="160">gets a check before approval.</tspan></text>
+<rect x="48" y="200" width="244" height="34" rx="17" fill="#431407"/>
+<text x="66" y="222" font-size="15" font-weight="600" fill="#fdba74">Saved to your team's Dazzer</text>
+</g>
+<g stroke="#ea580c" stroke-width="1.5" stroke-dasharray="3 4"><line x1="384" y1="155" x2="410" y2="155"/><line x1="470" y1="155" x2="496" y2="155"/></g>
+<g transform="translate(412 136) scale(0.6667) translate(-6 -12)" fill="none" stroke="#ea580c" stroke-width="1.9" stroke-linecap="round"><line x1="60.01" y1="12.00" x2="60.00" y2="12.00"></line><line x1="61.00" y1="14.80" x2="59.00" y2="14.80"></line><line x1="62.00" y1="17.60" x2="58.00" y2="17.60"></line><line x1="63.00" y1="20.40" x2="57.00" y2="20.40"></line><line x1="65.00" y1="23.20" x2="55.00" y2="23.20"></line><line x1="66.00" y1="26.00" x2="50.00" y2="26.00"></line><line x1="69.00" y1="28.80" x2="45.00" y2="28.80"></line><line x1="72.00" y1="31.60" x2="37.00" y2="31.60"></line><line x1="76.00" y1="34.40" x2="28.00" y2="34.40"></line><line x1="81.00" y1="37.20" x2="17.00" y2="37.20"></line><line x1="90.00" y1="40.00" x2="6.00" y2="40.00"></line><line x1="81.00" y1="42.80" x2="17.00" y2="42.80"></line><line x1="76.00" y1="45.60" x2="28.00" y2="45.60"></line><line x1="72.00" y1="48.40" x2="37.00" y2="48.40"></line><line x1="69.00" y1="51.20" x2="45.00" y2="51.20"></line><line x1="66.00" y1="54.00" x2="50.00" y2="54.00"></line><line x1="65.00" y1="56.80" x2="55.00" y2="56.80"></line><line x1="63.00" y1="59.60" x2="57.00" y2="59.60"></line><line x1="62.00" y1="62.40" x2="58.00" y2="62.40"></line><line x1="61.00" y1="65.20" x2="59.00" y2="65.20"></line><line x1="60.01" y1="68.00" x2="60.00" y2="68.00"></line></g>
+<g>
+<rect x="499.5" y="24.5" width="356" height="262" rx="14" fill="#292524" stroke="#44403c"/>
+<text x="523" y="60" font-size="16" fill="#a8a29e">Thursday · ChatGPT</text>
+<text x="523" y="100" font-size="17" font-weight="600" fill="#fafaf9">Sam</text>
+<text x="523" y="130" font-size="19" fill="#fafaf9">Can we approve Acme Supplies?</text>
+<rect x="515" y="154" width="324" height="112" rx="12" fill="#1c1917"/>
+<text x="531" y="184" font-size="17" font-weight="600" fill="#fafaf9">ChatGPT</text>
+<text font-size="19" fill="#fafaf9"><tspan x="531" y="214">Not yet. Maya set a vendor check</tspan><tspan x="531" y="242">before approval on Monday.</tspan></text>
+</g>
+<text x="440" y="332" font-size="24" font-weight="600" text-anchor="middle" fill="#fafaf9">Say it in Claude. Find it in GPT.</text>
+</svg>

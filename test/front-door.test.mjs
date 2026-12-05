@@ -276,7 +276,10 @@ test('the front page holds the brand files, a profile that opens with the logo, 
       `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/team-memory-dark.svg">`, `<img src="${RAW}brand/team-memory-light.svg" alt="`,
       'support@dazzer.io', 'https://github.com/dazzer-io/.github/blob/main/SECURITY.md', 'MIT',
     ]) if (!profile.includes(w)) misses.push(`Could not find profile/README.md saying ${w}`);
-    for (const [, f] of profile.matchAll(new RegExp(`${RAW.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}([\\w./-]+)`, 'g'))) if (!existsSync(at(f))) misses.push(`Could not find ${f}, which profile/README.md shows`);
+    for (const piece of profile.split(RAW).slice(1)) {
+      const f = /^[\w./-]+/.exec(piece)?.[0] ?? '';
+      if (!f || !existsSync(at(f))) misses.push(`Could not find ${f || 'a file name after ' + RAW}, which profile/README.md shows`);
+    }
   }
   for (const [f, mailbox] of [['SECURITY.md', 'security@dazzer.io'], ['CONTRIBUTING.md', 'support@dazzer.io'], ['.github/ISSUE_TEMPLATE/config.yml', 'support@dazzer.io']]) {
     const t = text(f);

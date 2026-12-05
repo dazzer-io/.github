@@ -148,8 +148,17 @@ const isWorkflow = (f, t) => {
 };
 // The prose of a file: all of a document, an issue form, a workflow or an action, the comments of
 // code and of other YAML. An action pinned by its full commit id (uses: owner/repo@<40 hex>) is
-// not a commit id named in prose: the commit-id fault reads no id that follows an @.
+// not a commit id named in prose: the commit-id fault reads no id that follows an @. A picture's
+// prose is what a reader sees or hears of it, its <title> and <text>, each read on the line it starts.
 const proseOf = (f, t) => {
+  if (/\.svg$/.test(f)) {
+    const lines = t.split('\n').map(() => '');
+    for (const m of t.matchAll(/<(title|text)\b[^>]*>([\s\S]*?)<\/\1>/g)) {
+      const at = t.slice(0, m.index).split('\n').length - 1;
+      lines[at] = `${lines[at]} ${m[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()}`.trim();
+    }
+    return lines;
+  }
   if (/\.md$/.test(f) || f.startsWith('.github/ISSUE_TEMPLATE/') || f === 'LICENSE' || isWorkflow(f, t)) return t.split('\n');
   const marker = /\.(?:mjs|js)$/.test(f) ? /^\s*(?:\/\/|\/?\*)|\s\/\/\s/ : /\.ya?ml$|CODEOWNERS$/.test(f) ? /^\s*#|\s#\s/ : null;
   if (!marker) return [];
@@ -185,6 +194,8 @@ test('no document or comment carries an internal reference: a decision number, a
     ['.github/workflows/invented.yml', wf, ['9 a decision number']],
     ['invented/action.yml', 'name: Invented\ndescription: Says hello (decision 12).\nruns:\n  using: composite\n  steps: []', ['2 a decision number']],
     ['.github/invented.yml', 'version: 2 # decision 12\nnote: decision 12', ['1 a decision number']],
+    // A picture's prose is its title and its text, wherever a tag breaks them; its attributes are drawing.
+    ['brand/invented.svg', '<svg xmlns="http://www.w3.org/2000/svg" id="D12">\n<title>Notes (decision 12)</title>\n<text x="1"><tspan>Ben</tspan>\n<tspan>said so</tspan></text>\n</svg>', ['2 a decision number', '3 a person']],
   ]) {
     const got = faultsOf(f, t);
     if (JSON.stringify(got) !== JSON.stringify(want)) misses.push(`Could not find the invented ${f} read with faults ${JSON.stringify(want)}: ${JSON.stringify(got)} found`);
@@ -221,6 +232,10 @@ const LINE = 'What your team decides, tracked for you, in every AI you use.';
 const CAPTION = 'Decided Monday in Claude. Known Thursday in ChatGPT.';
 // The website's former headline, retired from the public front page.
 const OLD_LINE = 'Say it in ' + 'Claude. Find it in GPT.';
+const REFUSED_IN_SVG = [
+  ['a script', /<script\b/i], ['an event attribute', /\son[a-z]+\s*=/i], ['a link (href or xlink:href)', /\bhref\s*=/i],
+  ['a url(', /url\(/i], ['an @import', /@import\b/i], ['a data: address', /\bdata:/i],
+];
 const FRONT_FAULT = 'the profile page lacks the logo, the line or the picture, or a community file lacks its mailbox';
 
 test('the front page holds the brand files, a profile that opens with the logo, the line and the signature picture, and the community files name their mailboxes', () => {
@@ -233,10 +248,12 @@ test('the front page holds the brand files, a profile that opens with the logo, 
     if (/^brand\/team-memory/.test(f) && !t.includes(CAPTION)) misses.push(`Could not find ${f} captioned ${CAPTION}`);
     if (!/^(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[\d.\s-]+"/.test(t.trim()) || !/<\/svg>\s*$/.test(t)) misses.push(`Could not find ${f} as an SVG with a viewBox`);
     // GitHub shows an SVG as an image: it loads no font and no outside file, so the logo's word is drawn.
-    if (/^brand\/(?:logo|mark)/.test(f)) {
-      if (/<text\b/.test(t)) misses.push(`Could not find ${f} free of <text>: its word must be drawn as outlines`);
-      if (/(?:href|src|url\()\s*=?\s*["']?(?:https?:)?\/\//i.test(t) || /@import/.test(t)) misses.push(`Could not find ${f} free of an outside reference`);
-    }
+    if (/^brand\/(?:logo|mark)/.test(f) && /<text\b/.test(t)) misses.push(`Could not find ${f} free of <text>: its word must be drawn as outlines`);
+  }
+  // Every picture in brand/ is drawn whole: no script, no event handler and nothing it would fetch or embed.
+  for (const f of readdirSync(at('brand')).filter((n) => n.endsWith('.svg')).map((n) => `brand/${n}`)) {
+    const t = text(f);
+    for (const [what, re] of REFUSED_IN_SVG) if (re.test(t)) misses.push(`Could not find ${f} free of ${what}`);
   }
   if (existsSync(at('brand/share.png'))) {
     const png = readFileSync(at('brand/share.png'));

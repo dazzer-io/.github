@@ -75,6 +75,8 @@ test('the list holds a hash for every private and internal repository and every 
   for (const p of PEOPLE) assert.ok(list.people.includes(hash(p)), 'a person named in the names file has no hash');
   for (const a of ADDRESSES) assert.ok(list.addresses.includes(hash(a)), 'an address named in the names file has no hash');
   assert.ok(loadHashes(out, KEY).size >= 5, 'the leak check does not accept the list the maker wrote');
+  assert.match(list.keyCheck ?? '', /^[0-9a-f]{64}$/, 'the maker wrote no keyCheck, so a wrong key would read the list clean');
+  assert.throws(() => loadHashes(out, 'invented-other-key-0123456789abcdef'), /key does not match the list/, 'the list the maker wrote was read under a wrong key');
 });
 
 test('--check passes while every private repository has a hash', async () => {
@@ -126,8 +128,8 @@ test('an empty repository listing is refused, never read as no private names', a
   assert.notEqual(r.code, 0, 'the maker wrote a list from an empty repository listing');
 });
 
-test('a names file with no key, or a short one, stops the maker red saying "no key", and writes nothing', async () => {
-  for (const key of [undefined, '', 'short-key']) {
+test('a names file with no key, a short one, or one with a stray space or line break, stops the maker red saying "no key", and writes nothing', async () => {
+  for (const key of [undefined, '', 'short-key', `${KEY}\n`, ` ${KEY}`]) {
     const dir = tmp();
     const out = path.join(dir, 'hashes.json');
     const r = await run(['--names', namesFile(dir, { key }), '--out', out]);

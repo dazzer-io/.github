@@ -2,7 +2,8 @@
 // private and internal repository names live with the caller's own GitHub sign-in (gh), and the key,
 // the people's names and addresses from a names file whose path is given, kept outside every
 // repository. It writes only hashes made under the key by hashes.mjs's oneWay, so the scanner matches
-// them, sorted so the order tells nothing, and no salt: without the key the list confirms no guess.
+// them, sorted so the order tells nothing, with keyCheck (hashes.mjs) so a wrong key is refused,
+// and no salt: without the key the list confirms no guess.
 // It never prints a plain name or the key: what it says is counts and places only.
 //
 //   node leak-check/make-hashes.mjs --names <names.json> --out <hashes.json> [--org <org>]
@@ -16,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { oneWay, loadList, NO_KEY } from './hashes.mjs';
+import { keyCheck, oneWay, loadList, NO_KEY } from './hashes.mjs';
 
 export const MISSING = 'a private repository name has no hash';
 const ORG = 'dazzer-io';
@@ -51,6 +52,7 @@ function readNames(file) {
   try { names = JSON.parse(raw); } catch { throw new Error(`the names file ${file} is not JSON`); }
   if (names === null || typeof names !== 'object' || Array.isArray(names)) throw new Error(`the names file ${file} is not an object holding people, addresses`);
   if (typeof names.key !== 'string' || names.key.length < KEY_LENGTH) throw new Error(`${NO_KEY}: the names file ${file} holds no key of at least ${KEY_LENGTH} characters`);
+  if (names.key !== names.key.trim()) throw new Error(`${NO_KEY}: the key in the names file ${file} begins or ends with a space or a line break; take it out, never trimmed, as the organisation secret must match`);
   const out = { key: names.key };
   for (const kind of ['people', 'addresses']) {
     const list = names[kind] ?? [];
@@ -100,7 +102,7 @@ export async function main(argv, { listRepositories = ghRepositories, out = cons
     const people = readNames(names);
     const repos = await privateRepositories(listRepositories, org);
     const { key } = people;
-    const list = { repositories: hashed(repos, key), people: hashed(people.people, key), addresses: hashed(people.addresses, key) };
+    const list = { keyCheck: keyCheck(key), repositories: hashed(repos, key), people: hashed(people.people, key), addresses: hashed(people.addresses, key) };
     writeFileSync(outFile, `${JSON.stringify(list, null, 2)}\n`);
     loadList(outFile, key);
     out(`wrote ${outFile}: ${list.repositories.length} repositories, ${list.people.length} people, ${list.addresses.length} addresses, as one-way hashes under the key`);

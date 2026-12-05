@@ -40,6 +40,9 @@ const expectRefusal = (file, what) => {
   return said;
 };
 
+// The key check a list made under `key` carries, or nothing while hashes.mjs makes none.
+const checkOf = (key) => (typeof hashes.keyCheck === 'function' ? hashes.keyCheck(key) : '(no keyCheck in leak-check/hashes.mjs)');
+
 // ---------- the hash list ----------
 
 test('a hash list file that is not there stops the scanner red', () => {
@@ -68,6 +71,30 @@ test('a hash list holding a plain name stops the scanner red without repeating t
   assert.match(said, /people\[0\]/, `the refusal does not say which entry is not a 64-character hex hash: ${said}`);
 });
 
+// A wrong key hashes every name to something the list does not hold, so without a check of the key
+// the scan would read clean while it read nothing.
+test('a list read under a wrong key, or a key with a stray space or line break, is refused, never read clean', () => {
+  const file = path.join(tmp(), 'hashes.json');
+  fs.writeFileSync(file, JSON.stringify({ keyCheck: checkOf(KEY), repositories: ['a'.repeat(64)] }));
+  for (const [what, key] of [['a wrong key', 'invented-other-key-0123456789abcdef'], ['the key with a line break after it', `${KEY}\n`], ['the key with a space before it', ` ${KEY}`]]) {
+    const said = refusalOf(() => hashes.loadHashes(file, key));
+    assert.match(said ?? '(accepted)', REFUSAL, `${NOT_REFUSED}: the list was read under ${what}, so every name would miss and the scan read clean: ${said ?? 'it accepted the list'}`);
+    assert.match(said, /key does not match the list|space or a line break/, `the refusal of ${what} does not say the key is wrong: ${said}`);
+    assert.ok(!said.includes(key.trim()), `the refusal repeats the key it was given: ${said}`);
+  }
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', file, '--root', tmp(), 'notes.md'], { encoding: 'utf8', env: { ...ENV, LEAK_CHECK_KEY: 'invented-other-key-0123456789abcdef' } });
+  assert.notEqual(r.status, 0, `${NOT_REFUSED}: the scanner passed under a wrong key: ${r.stdout}${r.stderr}`);
+  assert.match(`${r.stdout}${r.stderr}`, /key does not match the list/, `the scanner stopped under a wrong key without saying so: ${r.stdout}${r.stderr}`);
+});
+
+test('a list carrying no key check, or a key check that is not a hash, is refused', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'unchecked.json'), JSON.stringify({ repositories: ['a'.repeat(64)] }));
+  fs.writeFileSync(path.join(dir, 'odd.json'), JSON.stringify({ keyCheck: 'yes', repositories: ['a'.repeat(64)] }));
+  assert.match(expectRefusal(path.join(dir, 'unchecked.json'), 'a list with no keyCheck'), /keyCheck/, 'the refusal of a list with no key check does not name keyCheck');
+  assert.match(expectRefusal(path.join(dir, 'odd.json'), 'a list whose keyCheck is not a hash'), /keyCheck/, 'the refusal of an odd key check does not name keyCheck');
+});
+
 test('a hash that is short or in capitals is not a one-way hash entry', () => {
   const dir = tmp();
   const good = 'a'.repeat(64);
@@ -82,7 +109,7 @@ test('a list of one-way hashes is read, and a name hashes to one of its entries'
   const file = path.join(dir, 'hashes.json');
   const entry = typeof hashes.oneWay === 'function' ? hashes.oneWay('Orchard-Ledger ', KEY) : null;
   assert.match(entry ?? '', /^[0-9a-f]{64}$/, `oneWay did not give a 64-character hex hash: ${entry ?? hashes.missing}`);
-  fs.writeFileSync(file, JSON.stringify({ repositories: [entry], people: ['b'.repeat(64)] }));
+  fs.writeFileSync(file, JSON.stringify({ keyCheck: checkOf(KEY), repositories: [entry], people: ['b'.repeat(64)] }));
   const said = refusalOf(() => hashes.loadHashes(file, KEY));
   assert.equal(said, null, `a list of one-way hashes was refused: ${said}`);
   const list = hashes.loadHashes(file, KEY);

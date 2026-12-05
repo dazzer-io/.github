@@ -17,8 +17,11 @@
 # a private name and carries the leak check's notice. The checkout brings every branch and tag
 # (fetch-depth: 0); the check fetches the pull request refs itself, reading the public remote
 # with no credential kept. Its list is keyed, so the step is handed the organisation secret
-# LEAK_CHECK_KEY; GitHub hands no secret to a pull request from a fork, so there the check reads
-# red and says why.
+# LEAK_CHECK_KEY, set both as an Actions secret and as a Dependabot secret, since Dependabot's pull
+# requests are handed only Dependabot secrets. GitHub hands no secret to a pull request from a
+# fork, so there the check reads red by design and says why, until a maintainer runs it again from
+# a branch. The secret reaches the pull request's own copy of the action, so anyone with write
+# access could send it elsewhere; that is accepted, because only trusted writers can push here.
 #
 # Before the tests it reads this repository against the public repository checklist (./checklist,
 # the change's own copy), so a required checklist item that fails refuses the change, and the log

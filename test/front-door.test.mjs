@@ -6,13 +6,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { loadList, oneWay } from '../leak-check/hashes.mjs';
-import { matcher } from '../leak-check/scan.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const at = (f) => join(ROOT, f);
@@ -117,8 +114,8 @@ test('no internal check is held, named or called: no folder, workflow or test of
   assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines)`);
 });
 
-// What no document or comment here may carry. The private repositories are read through the leak
-// check's one-way list (leak-check/hashes.mjs), so this file names none of them.
+// What no document or comment here may carry. Private repository names are not among them: the leak
+// check step of decide-tests covers them with the same matcher, under the key this file is not given.
 const FAULTS = [
   ['a decision number', /\bdecisions? \d|\(decisions? [\d, and]+\)|\bD\d{1,3}\b/],
   ['a task or ticket id', /\br-\d+\.\d+\b|\bDZ-\d+\b/],
@@ -129,19 +126,6 @@ const FAULTS = [
   ['a private path', /(?:^|[\s(`'"])(?:~\/(?:Dev|Desktop|Documents)\b|\/Users\/|work\/[a-z])|\.claude\//],
   ['a commit id', /(?<![\w@./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])/],
 ];
-// The leak check's own list, keyed with the organisation's key, read from LEAK_CHECK_KEY as the scanner
-// reads it. While the list is not written yet, or no key is set, the run says so and reads no private
-// name beyond the faults above; the leak check step of the decide-tests check, which is handed the key,
-// stops red on a missing list.
-const LIST = at('leak-check/hashes.json');
-const KEY = process.env.LEAK_CHECK_KEY;
-// A matcher over a one-way list's private repositories: a line gives the hashes of the private
-// names it holds, matched as the leak check matches them (beside the owner, or alone when hyphenated).
-const privateNames = (file, key) => {
-  const { repositories } = loadList(file, key);
-  const match = matcher({ key, repositories, all: repositories }, { owner: 'dazzer-io' });
-  return { size: repositories.size, match: (line) => match(line, '').map((f) => f.hash) };
-};
 // A workflow or an action: a YAML file whose top holds jobs (a workflow, a caller's included) or runs
 // (an action). What a user meets of one is not only its comments: its step and job names, input
 // descriptions, run scripts and the messages they print are read by every caller.
@@ -168,12 +152,10 @@ const proseOf = (f, t) => {
   return t.split('\n').map((l) => { const m = marker.exec(l); return m ? l.slice(m.index) : ''; });
 };
 
-test('no document or comment carries an internal reference: a decision number, a task id, a person, a private repository, a private path, a commit id or a promise the checks do not keep', (ctx) => {
+test('no document or comment carries an internal reference: a decision number, a task id, a person, a private path, a commit id or a promise the checks do not keep', () => {
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean).filter((f) => !f.startsWith('test/fixtures/'));
   assert.ok(files.includes('README.md') && files.includes('leak-check/scan.mjs'), `Could not find this repository's files as git tracks them: ${files.length} read`);
-  const names = existsSync(LIST) && KEY ? privateNames(LIST, KEY) : null;
-  if (names) assert.ok(names.size >= 1, `Could not find the private repositories in leak-check/hashes.json: ${names.size} found`);
-  else ctx.diagnostic(KEY ? 'leak-check/hashes.json is not written yet: no private repository name read here' : 'no key in LEAK_CHECK_KEY: the keyed list cannot be read, so no private repository name is read here');
+  // The leak-check step in decide-tests covers private names with the same matcher.
   const misses = [];
   let read = 0;
   for (const f of files) {
@@ -183,7 +165,6 @@ test('no document or comment carries an internal reference: a decision number, a
       if (!l) return;
       read += 1;
       for (const [what, re] of FAULTS) if (re.test(l)) misses.push(`Could not find ${f}:${i + 1} free of ${what}: ${l.trim().slice(0, 160)}`);
-      for (const h of names?.match(l) ?? []) misses.push(`Could not find ${f}:${i + 1} free of the private repository hashed ${h}`);
     });
   }
   assert.ok(read >= 1000, `Could not find the documents and comments to read: ${read} lines read`);
@@ -204,25 +185,6 @@ test('no document or comment carries an internal reference: a decision number, a
     if (JSON.stringify(got) !== JSON.stringify(want)) misses.push(`Could not find the invented ${f} read with faults ${JSON.stringify(want)}: ${JSON.stringify(got)} found`);
   }
   assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines)`);
-});
-
-// The private names are read through the one-way list alone: a list of invented names, written
-// under the system's temp folder, finds each beside its owner or alone when hyphenated, never a
-// public name or an ordinary word, and says no plain name.
-test('a private repository is found in prose through the one-way list alone', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'front-door-'));
-  const file = join(dir, 'hashes.json');
-  const key = 'invented-key';
-  writeFileSync(file, JSON.stringify({ repositories: ['quillon-harbour', 'brackwater'].map((n) => oneWay(n, key)) }));
-  const { size, match } = privateNames(file, key);
-  assert.equal(size, 2, `Could not find both invented names in the list: ${size} read`);
-  const misses = [];
-  for (const [line, want] of [
-    ['// the Quillon-Harbour notes', 1], ['see dazzer-io/brackwater for more', 1], ['# brackwater alone is a word', 0],
-    ['https://github.com/dazzer-io/dazzer-plugin', 0], ['nothing private here', 0],
-  ]) if (match(line).length !== want) misses.push(`Could not find ${want} private name(s) in "${line}": ${match(line).length} found`);
-  assert.ok(!misses.length, misses.join('\n'));
-  assert.ok(match('dazzer-io/brackwater').every((h) => /^[0-9a-f]{64}$/.test(h)), 'Could not find the finding told by its hash alone');
 });
 
 // The front page a stranger meets on github.com/dazzer-io: the brand files, the profile that opens

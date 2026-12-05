@@ -24,13 +24,20 @@ found by this check.
 
 ## What it looks for
 
-The list beside this file, `hashes.json`, holds one-way hashes only: the SHA-256 of the list's
-salt followed by a name, normalised, lower-cased and trimmed. A list that is missing, empty or holds
-anything but 64-character hex hashes stops the check red.
+The list beside this file, `hashes.json`, holds keyed one-way hashes only: the HMAC-SHA256 of a
+name, normalised, lower-cased and trimmed, under the organisation's key, kept as the organisation
+secret `LEAK_CHECK_KEY`. Beside the hashes it holds `keyCheck`, the HMAC under the same key of a
+fixed public phrase. A list that is missing, empty, holds anything but 64-character hex hashes or
+carries no `keyCheck` stops the check red, and so does a list read with no key or one carrying a
+salt, saying "no key". A list read under a wrong key stops red saying "the key does not match the
+list", never reading clean while every name misses. The key is used exactly as given, never
+trimmed: a key that begins or ends with a space or a line break is refused, by the maker and the
+scanner alike.
 
-The list is public, and a one-way hash only goes one way: anyone can confirm a name they already
-guess, by hashing it with the salt and looking for it in the list, but the list never discloses a
-name nobody guessed.
+The list is public, but it cannot be checked without the key: hashing a guessed name gives nothing
+to look for in the list unless the guess is hashed under the key. The salted lists in history stay
+readable: an older commit's `hashes.json` carries its salt beside its hashes, so a name it held can
+still be confirmed from that commit by someone who guesses it.
 
 - `repositories`: a private repository, matched as `<owner>/<name>`, or alone when its name holds
   a hyphen. A one-word name is matched only beside its owner, so an ordinary word is never a finding.
@@ -81,7 +88,12 @@ finding.
 
 ## Using it
 
-The calling job checks the repository out and grants `contents: read`; the action adds no grant.
+The calling job checks the repository out, grants `contents: read` and hands the key as the `key`
+input; the action adds no grant. The key must be set twice in the repository or organisation
+settings: as an Actions secret and as a Dependabot secret, since a pull request Dependabot opens is
+handed only Dependabot secrets. GitHub hands no secret to a pull request from a fork, so there the
+key is empty and the step stops red by design, saying "no key" and why, until a maintainer runs the
+check again from a branch of the repository.
 
     permissions: {}
     jobs:
@@ -94,11 +106,27 @@ The calling job checks the repository out and grants `contents: read`; the actio
             with:
               persist-credentials: false
           - uses: dazzer-io/.github/leak-check@<full commit>
+            with:
+              key: ${{ secrets.LEAK_CHECK_KEY }}
 
-Inputs: `hashes` and `known` (paths, empty for the files beside the action), `remote` (default
-`origin`) and `path` (the checkout, empty for the workspace).
+Inputs: `key` (required), `hashes` and `known` (paths, empty for the files beside the action),
+`remote` (default `origin`) and `path` (the checkout, empty for the workspace).
 
-From a terminal:
+From a terminal, with the key in the environment:
 
-    node leak-check/scan.mjs --hashes leak-check/hashes.json --known leak-check/known.json \
-      --repository <owner>/<name> --refs origin
+    LEAK_CHECK_KEY=<the key> node leak-check/scan.mjs --hashes leak-check/hashes.json \
+      --known leak-check/known.json --repository <owner>/<name> --refs origin
+
+## Making the list
+
+`make-hashes.mjs` writes the list from the organisation's private and internal repositories, read
+with your own `gh` sign-in, and a names file kept outside every repository, holding the key (the
+same value as `LEAK_CHECK_KEY`, at least 32 characters), the people and the addresses:
+
+    { "key": "<the key>", "people": ["..."], "addresses": ["..."] }
+
+    node leak-check/make-hashes.mjs --names <names.json> --out leak-check/hashes.json
+    node leak-check/make-hashes.mjs --check --hashes leak-check/hashes.json --names <names.json>
+
+The list it writes carries `keyCheck`, so a list made under one key and read under another stops
+red.

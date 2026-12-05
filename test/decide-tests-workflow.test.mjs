@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
-import { oneWay } from '../leak-check/hashes.mjs';
+import { createHash } from 'node:crypto';
 
 const REQUIRED_CHECK = 'decide-tests'; // the repository ruleset's required_status_checks
 const file = fileURLToPath(new URL('../.github/workflows/decide-tests.yml', import.meta.url));
@@ -38,13 +38,14 @@ test('it runs on pull requests and the merge queue', () => {
   assert.ok(on.includes('merge_group'), `${MISSING} in the merge queue`);
 });
 
-test('it holds a read-only token, keeps no credentials and names no secret', () => {
+test('it holds a read-only token, keeps no credentials and names one secret, the leak check\'s key', () => {
   const t = read();
   assert.deepEqual(parse(t).permissions, {}, 'the workflow\'s top grants a token');
   for (const j of jobs(parse(t))) assert.deepEqual(j.permissions, { contents: 'read' }, `the job ${j.check} grants other than contents: read`);
   const checkouts = jobs(parse(t)).flatMap((j) => j.steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
   assert.ok(checkouts.length && checkouts.every((s) => s.with?.['persist-credentials'] === false), 'the checkout keeps its credentials');
-  assert.doesNotMatch(t, /secrets\./, 'the workflow reads a secret');
+  const secrets = [...t.matchAll(/secrets\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
+  assert.deepEqual(secrets, ['secrets.LEAK_CHECK_KEY'], `the workflow reads a secret other than the leak check's key, once: ${JSON.stringify(secrets)}`);
 });
 
 test('every action is pinned by commit and the tests run as test/*.test.mjs', () => {
@@ -74,6 +75,8 @@ test('the decide-tests check runs the leak check over every ref before the tests
   assert.equal(String(steps[checkout].with?.['fetch-depth']), '0', `${NO_LEAK} over every ref: the checkout fetches ${JSON.stringify(steps[checkout].with?.['fetch-depth'] ?? 1)} commit(s) deep, not every ref (fetch-depth: 0)`);
   assert.ok(!steps[leak].with?.hashes, `${NO_LEAK} against its own list: the step reads ${steps[leak].with?.hashes} instead of leak-check/hashes.json`);
   assert.ok(steps[leak].if === undefined && steps[leak]['continue-on-error'] === undefined, `${NO_LEAK} as a refusal: the step carries ${JSON.stringify({ if: steps[leak].if, 'continue-on-error': steps[leak]['continue-on-error'] })}`);
+  // The list is keyed, so the step is handed the organisation's key; a fork's pull request gets none and reads red.
+  assert.equal(steps[leak].with?.key, '${{ secrets.LEAK_CHECK_KEY }}', `the public name list can be checked without the key: the leak check step is not handed secrets.LEAK_CHECK_KEY, it reads ${JSON.stringify(steps[leak].with ?? {})}`);
 });
 
 // The required check lints the workflows itself: scripts/actionlint.mjs runs over every workflow
@@ -94,7 +97,7 @@ test('the decide-tests check lints every workflow with actionlint before the tes
 
 // The workflow and its lint script are public: their comments explain the check to a reader, and
 // name none of the organisation's internal machinery. The internal names are held as one-way hashes
-// (leak-check/hashes.mjs), so this list does not publish what it keeps out: six internal phrases
+// (SHA-256 of the phrase), so this list does not publish what it keeps out: six internal phrases
 // (MACHINERY), two workflow file names, and three setting prefixes. Anyone can confirm a word they
 // already guess; none is written here. The two workflow file names and the setting prefixes are also
 // this repository's own shared workflows and the settings their callers set, so only the comments of
@@ -108,6 +111,8 @@ const PREFIXES = new Set(["a0e03d63fe942314951e1730f7abf5695fb14205029befc8b9278
 // Words as a phrase is held: lower-case, split at anything that is not a letter or digit (so a
 // hyphen, underscore or dot separates words), each with a trailing plural s removed.
 const wordsOf = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w));
+// The unkeyed SHA-256 these phrase lists were made with (the leak check's own list is keyed).
+const oneWay = (s) => createHash('sha256').update(s).digest('hex');
 // The one-way hash of a phrase as PHRASES holds it.
 const internalHash = (phrase) => oneWay(wordsOf(phrase).join(' '));
 

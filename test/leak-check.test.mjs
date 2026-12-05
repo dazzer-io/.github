@@ -5,6 +5,7 @@
 // is a fixture, and the refs come from a repository built in a temporary folder: no network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(here, '..');
 const FIXTURES = path.join(here, 'fixtures', 'leak-check');
 const HASHES = path.join(FIXTURES, 'hashes.json');
+// The fixture list is keyed with this invented key; the scanner reads it from LEAK_CHECK_KEY.
+const KEY = 'invented-fixture-key-not-a-real-secret';
+const NO_KEY = 'the public name list can be checked without the key';
 const NOTES = path.join(FIXTURES, 'repo', 'notes.md');
 const SCAN = path.join(ROOT, 'leak-check', 'scan.mjs');
 const NOT_REFUSED = 'a new leak finding was not refused';
@@ -34,6 +38,7 @@ const GIT_ENV = {
   GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
   GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  LEAK_CHECK_KEY: KEY,
 };
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, env: GIT_ENV, encoding: 'utf8' });
@@ -86,7 +91,7 @@ const ROLES = ['help@brightfen.example'];
 test('the matcher finds each kind of private name by line, and passes an ordinary word, a role address and a public repository', () => {
   assert.equal(typeof scan.matcher, 'function', `${NOT_REFUSED}: leak-check/scan.mjs has no matcher (${scan.missing ?? 'not exported'})`);
   assert.equal(typeof hashes.loadList, 'function', `${NOT_REFUSED}: leak-check/hashes.mjs has no loadList (${hashes.missing ?? 'not exported'})`);
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const found = match(fs.readFileSync(NOTES, 'utf8'), 'notes.md');
   assert.deepEqual(found.map((f) => ({ line: f.line, kind: f.kind })), EXPECTED, `${NOT_REFUSED}: the matcher found ${JSON.stringify(found)}`);
   for (const f of found) {
@@ -98,22 +103,43 @@ test('the matcher finds each kind of private name by line, and passes an ordinar
 
 test('a name split over two lines, in capitals or as a possessive is still the person', () => {
   assert.equal(typeof scan.matcher, 'function', `${NOT_REFUSED}: leak-check/scan.mjs has no matcher (${scan.missing ?? 'not exported'})`);
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const found = match('Thanks to ODALYS\nFENWICK, and to Odalys Fenwick\'s notes.\n', 'thanks.md');
   assert.deepEqual(found.map((f) => [f.line, f.kind]), [[1, 'people'], [2, 'people']],`${NOT_REFUSED}: the matcher found ${JSON.stringify(found)}`);
 });
 
-test('a hash list with a salt is matched with that salt, and a list without one still loads as before', () => {
-  assert.equal(typeof hashes.loadList, 'function', `leak-check/hashes.mjs has no loadList (${hashes.missing ?? 'not exported'})`);
-  const list = hashes.loadList(HASHES);
-  assert.equal(list.salt, 'fixture-only-salt', `the list's salt was read as ${list.salt}`);
-  assert.ok(list.repositories.has(hashes.oneWay('Lantern-Vault ', list.salt)), 'a salted name was not found in its list');
-  assert.ok(!list.repositories.has(hashes.oneWay('lantern-vault')), 'an unsalted hash matched a salted list');
-  assert.equal(hashes.loadHashes(HASHES).size, 4, 'loadHashes does not hold every hash of the salted list');
+test('the list is keyed: a name matches only under the key, and a list read with no key or carrying a salt is refused saying "no key"', () => {
+  assert.equal(typeof hashes.loadList, 'function', `${NO_KEY}: leak-check/hashes.mjs has no loadList (${hashes.missing ?? 'not exported'})`);
+  const list = hashes.loadList(HASHES, KEY);
+  assert.ok(list.repositories.has(hashes.oneWay('Lantern-Vault ', KEY)), `${NO_KEY}: a name hashed under the key was not found in its list`);
+  assert.equal(hashes.loadHashes(HASHES, KEY).size, 4, 'loadHashes does not hold every hash of the keyed list');
+  // A stranger holding the public list and a guess, but not the key, confirms nothing.
+  const guess = (name) => [crypto.createHash('sha256').update(name).digest('hex'), hashes.oneWay(name, 'a-guessed-key-that-is-not-the-key')];
+  for (const h of guess('lantern-vault')) assert.ok(!list.all.has(h), `${NO_KEY}: a guess hashed without the key matched the list`);
+  assert.equal(hashes.oneWay('lantern-vault', KEY), crypto.createHmac('sha256', KEY).update('lantern-vault').digest('hex'), `${NO_KEY}: a name is not hashed as HMAC-SHA256 under the key`);
+  for (const key of [undefined, '']) {
+    assert.throws(() => hashes.loadList(HASHES, key), /^Error: no one-way hash list\b.*no key/, `${NO_KEY}: the list was read with ${JSON.stringify(key)} for a key`);
+    assert.throws(() => hashes.oneWay('lantern-vault', key), /no key/, `${NO_KEY}: a name was hashed with ${JSON.stringify(key)} for a key`);
+  }
   const dir = tmp();
-  const bad = path.join(dir, 'salt.json');
-  fs.writeFileSync(bad, JSON.stringify({ salt: 7, repositories: ['a'.repeat(64)] }));
-  assert.throws(() => hashes.loadList(bad), /^Error: no one-way hash list\b.*salt/, 'a salt that is not a string was read');
+  const salted = path.join(dir, 'salted.json');
+  fs.writeFileSync(salted, JSON.stringify({ salt: 'an-invented-salt', repositories: ['a'.repeat(64)] }));
+  assert.throws(() => hashes.loadList(salted, KEY), /^Error: no one-way hash list\b.*salt.*no key|^Error: no one-way hash list\b.*no key.*salt/, `${NO_KEY}: a list carrying a salt was read`);
+});
+
+test('the scanner run with no key stops red saying "no key", before reading anything', () => {
+  const dir = repoOf({ 'a.md': 'nothing private\n' });
+  for (const key of [undefined, '']) {
+    const env = { ...GIT_ENV };
+    if (key === undefined) delete env.LEAK_CHECK_KEY; else env.LEAK_CHECK_KEY = key;
+    const r = spawnSync(process.execPath, [SCAN, '--hashes', HASHES, '--root', dir], { encoding: 'utf8', env });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.notEqual(r.status, 0, `${NO_KEY}: the scanner passed with ${JSON.stringify(key)} for a key: ${out}`);
+    assert.match(out, /no key/, `${NO_KEY}: the scanner stopped without saying "no key": ${out}`);
+    assert.doesNotMatch(out, /files: \d+ read/, `the scanner read files with no key: ${out}`);
+  }
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', HASHES, '--root', dir], { encoding: 'utf8', env: GIT_ENV });
+  assert.ok(!`${r.stdout}${r.stderr}`.includes(KEY), `the scanner printed its key: ${r.stdout}${r.stderr}`);
 });
 
 test('the scan refuses a new finding in the tracked files, naming file, line and kind, never the name', () => {
@@ -132,7 +158,7 @@ test('the scan refuses a new finding in the tracked files, naming file, line and
 
 test('a finding known.json accepts is counted known and passes; the same name in another file is still new', () => {
   const dir = notesRepo();
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const findings = match(fs.readFileSync(NOTES, 'utf8'), 'notes.md').map(({ path: p, kind, hash }) => ({ repository: 'dazzer-io/example', path: p, kind, hash }));
   const clean = scanRepo(dir, { findings });
   assert.equal(clean.status, 0, `four accepted findings were refused: ${clean.out}`);
@@ -186,7 +212,7 @@ test('a file name or path holding a line break cannot forge a workflow command i
   const odd = 'odd\n::warning title=forged::known.md';
   fs.writeFileSync(path.join(dir, odd), 'A mention of lantern-vault.\n');
   commitAll(dir, 'odd');
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const findings = [
     ...match(fs.readFileSync(NOTES, 'utf8'), 'notes.md'),
     ...match('A mention of lantern-vault.\n', odd),
@@ -270,6 +296,25 @@ test('the action reads the files and refs, pins every outside action by its full
   for (const flag of ['--hashes', '--known', '--repository', '--refs']) assert.ok(scanStep.run.includes(flag), `the scan step does not pass ${flag}`);
 });
 
+// A pull request from a fork is handed no secret, so its key input is empty: the step stops red and
+// says why, never reading the list as if it could.
+test('the action takes a required key, hands it to the scan as LEAK_CHECK_KEY, and stops red saying why when it is empty', () => {
+  const action = parse(fs.readFileSync(path.join(ROOT, 'leak-check', 'action.yml'), 'utf8'));
+  assert.equal(action.inputs?.key?.required, true, `${NO_KEY}: the action takes no required key input: ${JSON.stringify(action.inputs?.key)}`);
+  const scanStep = (action.runs?.steps ?? []).find((s) => typeof s.run === 'string' && /scan\.mjs/.test(s.run));
+  assert.ok(scanStep, 'no step runs leak-check/scan.mjs');
+  assert.equal(scanStep.env?.LEAK_CHECK_KEY, '${{ inputs.key }}', `${NO_KEY}: the scan step does not read the key input as LEAK_CHECK_KEY: ${JSON.stringify(scanStep.env)}`);
+  const dir = repoOf({ 'a.md': 'nothing private\n' });
+  const env = { ...GIT_ENV, LEAK_HASHES: HASHES, LEAK_KNOWN: '', LEAK_REMOTE: 'origin', LEAK_PATH: dir, LEAK_ACTION: path.join(ROOT, 'leak-check'), LEAK_REPOSITORY: 'dazzer-io/example', LEAK_OWNER: 'dazzer-io', GITHUB_WORKSPACE: dir };
+  const empty = spawnSync('bash', ['-c', scanStep.run], { encoding: 'utf8', env: { ...env, LEAK_CHECK_KEY: '' } });
+  const said = `${empty.stdout}${empty.stderr}`;
+  assert.notEqual(empty.status, 0, `${NO_KEY}: the scan step passed with an empty key: ${said}`);
+  assert.match(said, /^::error .*no key/m, `${NO_KEY}: the scan step stopped without an error saying "no key": ${said}`);
+  assert.match(said, /fork/, `the scan step does not say a fork's pull request is handed no secret: ${said}`);
+  const keyed = spawnSync('bash', ['-c', scanStep.run], { encoding: 'utf8', env });
+  assert.equal(keyed.status, 0, `the scan step refused a clean checkout with the key: ${keyed.stdout}${keyed.stderr}`);
+});
+
 // ---------- names, ref names, hidden letters, hostnames ----------
 
 test('a private name as a file or folder name is a finding, and the log hides that part of the path', () => {
@@ -302,7 +347,7 @@ test('a private name in a ref name, or in a file name on a ref, is found on that
 });
 
 test('a name split by format characters, or in fullwidth or decomposed letters, is still found', () => {
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const cases = [
     ['lantern\u200d-vault', 'repositories', 'a zero-width joiner'],
     ['lan\u00adtern-vault', 'repositories', 'a soft hyphen'],
@@ -314,13 +359,13 @@ test('a name split by format characters, or in fullwidth or decomposed letters, 
     const found = match(`${text}\n`, 'x.md');
     assert.deepEqual(found.map((f) => f.kind), [kind], `${NOT_REFUSED}: a name written with ${what} was not found: ${JSON.stringify(found)}`);
   }
-  const list = { salt: '', repositories: new Set(), people: new Set([hashes.oneWay('ren\u00e9e caul')]), addresses: new Set() };
+  const list = { key: KEY, repositories: new Set(), people: new Set([hashes.oneWay('ren\u00e9e caul', KEY)]), addresses: new Set() };
   const decomposed = scan.matcher(list)('Signed, Rene\u0301e Caul.\n', 'x.md');
   assert.equal(decomposed.length, 1, `${NOT_REFUSED}: a name in decomposed letters was not found: ${JSON.stringify(decomposed)}`);
 });
 
 test('a listed address domain is found as a hostname: in a URL, bare, and as a subdomain\'s parent', () => {
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   for (const text of ['See https://brightfen.example/docs for more.', 'Hosted at brightfen.example.', 'Mirror: http://cdn.eu.brightfen.example:8080/x', 'mail marlo@mail.brightfen.example']) {
     const found = match(`${text}\n`, 'x.md');
     assert.deepEqual(found.map((f) => f.kind), ['addresses'], `${NOT_REFUSED}: the listed domain was not found in "${text.replace(/brightfen/g, 'b…')}": ${JSON.stringify(found)}`);
@@ -342,7 +387,9 @@ test('the README says what is read and what is not, and makes no claim the hash 
   const t = fs.readFileSync(path.join(ROOT, 'leak-check', 'README.md'), 'utf8').replace(/\s+/g, ' ').toLowerCase();
   for (const read of ['file contents', 'file and folder names', 'ref names', 'ref trees']) assert.ok(t.includes(read), `the README does not say it reads ${read}`);
   for (const not of ['commit messages', 'author names and emails', 'tag messages', 'pull request titles and bodies', 'git lfs content']) assert.ok(t.includes(not), `the README does not say it does not read ${not}`);
-  assert.match(t, /confirm a name they already guess/, 'the README does not say a guessed name can be confirmed from the hash list');
+  assert.match(t, /cannot be checked without the key/, `${NO_KEY}: the README does not say the list cannot be checked without the key`);
+  assert.match(t, /salted lists in (?:the )?history stay readable/, 'the README does not say the salted lists in history stay readable');
+  assert.doesNotMatch(t, /hashing it with the salt/, `${NO_KEY}: the README still tells a reader to hash a guess with the salt`);
   assert.doesNotMatch(t, /what a stranger can read/, 'the README still claims it reads what a stranger can read');
   assert.doesNotMatch(t, /keeps? (?:the )?names? (?:secret|private)/i, 'the README claims the list keeps names secret');
   // A failed ref fetch prints git's last error line (through hide), so the README says so.
@@ -351,18 +398,18 @@ test('the README says what is read and what is not, and makes no claim the hash 
 });
 
 test('a name a zero-width space or word joiner separates is found split as well as joined', () => {
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   for (const [mark, what] of [['\u200b', 'a zero-width space'], ['\u2060', 'a word joiner']]) {
     const found = match(`Drafted by Odalys${mark}Fenwick.\n`, 'x.md');
     assert.deepEqual(found.map((f) => f.kind), ['people'], `${NOT_REFUSED}: a person's name separated by ${what} was not found: ${JSON.stringify(found)}`);
     assert.deepEqual(match.names(`docs/Odalys${mark}Fenwick.md`).map((f) => f.kind), ['people'], `${NOT_REFUSED}: a file name separated by ${what} was not found`);
     assert.equal(match.hide(`docs/Odalys${mark}Fenwick.md`), 'docs/[hidden]', `a file name separated by ${what} is not hidden in the log`);
   }
-  assert.equal(hashes.oneWay('lantern-vault', 'fixture-only-salt'), '64935f3884c00979724167c0108ce3c1090f7e30e1f4f312538cfad1af272636', 'the one-way hash of an ASCII name changed');
+  assert.equal(hashes.oneWay('lantern-vault', KEY), '171e99e77cd2dc9c149f4b1a822683c76b0804d9b63cc49c1c238f1e545c2607', 'the one-way hash of an ASCII name changed');
 });
 
 test('a failed fetch\'s reason is printed with a private name in it hidden', () => {
-  const match = scan.matcher(hashes.loadList(HASHES), { roles: ROLES });
+  const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
   const refs = [{ ref: 'refs/heads/main', state: 'unknown', findings: null, why: 'couldn\'t find remote ref refs/heads/lantern-vault', named: [] }];
   const said = scan.verdict({ files: { read: [{ path: 'a.md', texts: [''] }], unread: [] }, fresh: [], known: [], refs, hide: match.hide }).lines.join('\n');
   assert.match(said, /^could not read refs\/heads\/main: /m, `the run does not name the ref it could not read: ${said}`);
@@ -372,7 +419,7 @@ test('a failed fetch\'s reason is printed with a private name in it hidden', () 
 test('a known.json entry with "in": "name" accepts a name finding, and a plain entry does not', () => {
   const p = 'docs/lantern-vault/readme.md';
   const dir = repoOf({ [p]: 'nothing private\n' });
-  const hash = hashes.oneWay('lantern-vault', 'fixture-only-salt');
+  const hash = hashes.oneWay('lantern-vault', KEY);
   const accepted = scanRepo(dir, { findings: [{ path: p, kind: 'repositories', hash, in: 'name' }] });
   assert.equal(accepted.status, 0, `an entry with "in": "name" did not accept the name finding: ${accepted.out}`);
   assert.match(noticeOf(accepted.out) ?? '', /^files: 1 read, 0 new findings, 1 known;/, `the notice does not count the accepted name finding: ${accepted.out}`);

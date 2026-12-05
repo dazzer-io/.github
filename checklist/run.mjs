@@ -37,7 +37,7 @@ const markdown = () => files.filter((f) => f.endsWith('.md'));
 const prose = (t) => { let fence = false; return t.split('\n').map((l) => { if (/^\s{0,3}(```|~~~)/.test(l)) { fence = !fence; return ''; } return fence ? '' : l; }); };
 const triggers = (wf) => (typeof wf.on === 'string' ? [wf.on] : Array.isArray(wf.on) ? wf.on : Object.keys(wf.on ?? {}));
 const stepsOf = () => [
-  ...workflows().flatMap(({ f, wf }) => Object.values(wf.jobs ?? {}).flatMap((j) => [{ uses: j?.uses }, ...(j?.steps ?? [])]).map((s) => [f, s ?? {}])),
+  ...workflows().flatMap(({ f, wf }) => Object.values(wf.jobs ?? {}).flatMap((j) => [{ uses: j?.uses, job: true }, ...(j?.steps ?? [])]).map((s) => [f, s ?? {}])),
   ...actions().flatMap(({ f, a }) => (a.runs?.steps ?? []).map((s) => [f, s ?? {}])),
 ];
 
@@ -52,6 +52,17 @@ const owned = (rules, path) => {
     if (new RegExp(`${anchored ? '^' : '(^|/)'}${glob}${p.endsWith('/') ? '/' : '(/|$)'}`).test(path)) owners = who;
   }
   return owners.length > 0;
+};
+
+// What a reader reads when it reads only part of its item's rule; the rest is read elsewhere.
+const READS = {
+  'no-empty-files': 'empty files; orphans and placeholders are not read',
+  'readme-first-sentence': 'word count; whether it names the outcome is judged',
+  'image-alt-text': 'alt text; markdown lint is not read',
+  'agents-md-size': 'size; what AGENTS.md holds is judged',
+  'workflow-permissions': 'each workflow top; the organisation default is live',
+  codeowners: 'owner coverage; CODEOWNERS errors are live',
+  'no-binaries': 'compiled binaries; webhooks are live',
 };
 
 // Each reader returns what it found wrong; an empty list passes.
@@ -137,10 +148,13 @@ const READERS = {
   },
   'workflow-permissions': () => workflows().filter(({ wf }) => !(wf.permissions === 'read-all' || (isMap(wf.permissions) && Object.values(wf.permissions).every((v) => v === 'read' || v === 'none'))))
     .map(({ f, wf }) => `${f} grants its token ${JSON.stringify(wf.permissions ?? 'the default')} at the top`),
-  'actions-pinned': () => {
+  // The item's allowAtMain names the organisation's own reusable workflows a calling job must
+  // call at @main (their runners admit main alone); any other call at @main still fails.
+  'actions-pinned': (kinds, item) => {
     const ups = yamlOf('.github/dependabot.yml')?.updates ?? [];
+    const atMain = (s) => s.job && s.uses.endsWith('@main') && (item.allowAtMain ?? []).includes(s.uses.slice(0, -'@main'.length));
     return [
-      ...stepsOf().filter(([, s]) => typeof s.uses === 'string' && !s.uses.startsWith('./') && !/^docker:\/\/.+@sha256:[0-9a-f]{64}$/.test(s.uses) && !/@[0-9a-f]{40}$/.test(s.uses))
+      ...stepsOf().filter(([, s]) => typeof s.uses === 'string' && !s.uses.startsWith('./') && !/^docker:\/\/.+@sha256:[0-9a-f]{64}$/.test(s.uses) && !/@[0-9a-f]{40}$/.test(s.uses) && !atMain(s))
         .map(([f, s]) => `${f} uses ${s.uses}, not pinned by its full commit id`),
       ...(ups.some((u) => u?.['package-ecosystem'] === 'github-actions') ? [] : ['.github/dependabot.yml does not keep the actions current']),
       ...ups.filter((u) => !(u?.cooldown?.['default-days'] > 0) || !isMap(u?.groups) || !Object.keys(u.groups).length).map((u) => `.github/dependabot.yml's ${u?.['package-ecosystem']} updates lack a group or a cooldown`),
@@ -164,7 +178,12 @@ const READERS = {
     if (!f) return ['no licence at the top level'];
     return /MIT License|Apache License|BSD \d-Clause|Redistribution and use in source and binary forms|Mozilla Public License|GNU (AFFERO |LESSER )?GENERAL PUBLIC LICENSE|ISC License/i.test(read(f)) ? [] : [`${f} is not a recognised open source licence`];
   },
-  'static-analysis': () => (workflows().some(({ wf, text }) => triggers(wf).includes('pull_request') && /github\/codeql-action\/|\.github\/workflows\/codeql\.ya?ml|semgrep/.test(text)) ? [] : ['no workflow runs static analysis on pull requests']),
+  // Read from the parsed workflow, so a comment naming a scanner is not a scan.
+  'static-analysis': () => (workflows().some(({ wf }) => triggers(wf).includes('pull_request') && Object.values(wf.jobs ?? {}).some((j) =>
+    /(^|\/)\.github\/workflows\/codeql\.ya?ml(@|$)/.test(String(j?.uses ?? ''))
+    || (j?.steps ?? []).some((s) => String(s?.uses ?? '').startsWith('github/codeql-action/')
+      || String(s?.run ?? '').split('\n').some((l) => !/^\s*#/.test(l) && /(^|[\s"'(])semgrep\s+(scan|ci)\b/.test(l)))))
+    ? [] : ['no workflow runs static analysis on pull requests']),
   'no-binaries': () => files.filter((f) => {
     if (/\.(exe|dll|so|dylib|jar|class|pyc|wasm|o|a)$/i.test(f)) return true;
     const b = readFileSync(join(ROOT, f)).subarray(0, 4);
@@ -203,8 +222,8 @@ for (const it of items) {
   on += 1;
   let problems;
   // An on item with no reader written fails: it is never a silent pass.
-  try { problems = READERS[name] ? READERS[name](kinds) : [`no reader is named ${name}`]; } catch (e) { problems = [`the reader ${name} could not read: ${e.message}`]; }
-  if (!problems.length) { console.log(`pass      ${it.id}: ${it.rule}`); continue; }
+  try { problems = READERS[name] ? READERS[name](kinds, it) : [`no reader is named ${name}`]; } catch (e) { problems = [`the reader ${name} could not read: ${e.message}`]; }
+  if (!problems.length) { console.log(`pass      ${it.id}${READS[name] ? ` (read here: ${READS[name]})` : ''}: ${it.rule}`); continue; }
   failed.push(it.id);
   console.log(`fail      ${it.id}: ${it.rule}\n${problems.map((p) => `            ${p}`).join('\n')}`);
 }

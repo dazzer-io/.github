@@ -62,7 +62,7 @@
   {"id": "SU1", "rule": "The security policy names a private contact, says how disclosure works and gives timelines in days.", "reader": "file:security-policy", "repos": ["org-home"], "state": "on"},
   {"id": "SU2", "rule": "Private vulnerability reporting is on.", "reader": "live", "repos": "all", "state": "on"},
   {"id": "SU3", "rule": "Every workflow grants its token nothing, or read only, at the top.", "reader": "file:workflow-permissions", "repos": "all", "state": "on"},
-  {"id": "SU4", "rule": "Every action is pinned by its full 40-character commit id, and Dependabot keeps them current in groups with a cooldown.", "reader": "file:actions-pinned", "repos": "all", "state": "on"},
+  {"id": "SU4", "rule": "Every action is pinned by its full 40-character commit id, and Dependabot keeps them current in groups with a cooldown.", "reader": "file:actions-pinned", "repos": "all", "state": "on", "allowAtMain": ["dazzer-io/.github/.github/workflows/codeql.yml"]},
   {"id": "SU5", "rule": "No workflow uses a dangerous trigger, puts untrusted input into a run script, or passes secrets: inherit.", "reader": "file:workflow-triggers", "repos": "all", "state": "on"},
   {"id": "SU6", "rule": "Workflows run on GitHub-hosted machines, never self-hosted ones.", "reader": "file:hosted-runners", "repos": "all", "state": "on"},
   {"id": "SU7", "rule": "CODEOWNERS gives an owner to hooks, bin, scripts, .mcp.json and the workflows.", "reader": "file:codeowners", "repos": "all", "state": "on"},

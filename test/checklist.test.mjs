@@ -45,19 +45,38 @@ function plugin() {
   return root;
 }
 
-test('an invented plugin repository that meets every on item passes, every on item read', (t) => {
+// The same invented repository as an organisation's home: no plugin, a profile and the defaults.
+function orgHome() {
   const root = plugin();
+  rmSync(join(root, 'plugins'), { recursive: true });
+  rmSync(join(root, '.claude-plugin'), { recursive: true });
+  const files = {
+    'profile/README.md': `<picture>\n  <source media="(prefers-color-scheme: dark)" srcset="${HOME}logo-dark.svg">\n  <img src="${HOME}logo-light.svg" alt="Lanternfold">\n</picture>\n\nTea, remembered. See [the site](https://example.com) and [SECURITY.md](https://example.com/SECURITY.md).\n`,
+    'SECURITY.md': '# Security\n\nWrite to keeper@example.com. We answer within 5 business days and follow coordinated disclosure.\n',
+    'CONTRIBUTING.md': '# Contributing\n\nIssues are welcome.\n',
+    '.github/pull_request_template.md': '## What this changes\n',
+    '.github/ISSUE_TEMPLATE/bug.yml': 'name: Bug\ndescription: Something broke.\nbody: []\n',
+    '.github/ISSUE_TEMPLATE/config.yml': 'blank_issues_enabled: false\ncontact_links:\n  - name: Security\n    url: https://example.com/SECURITY.md\n    about: Report privately.\n  - name: Questions\n    url: https://example.com\n    about: Ask here.\n',
+  };
+  for (const [f, t] of Object.entries(files)) write(root, f, t);
+  return root;
+}
+
+for (const [kind, make] of [['plugin', plugin], ['org-home', orgHome]]) test(`an invented ${kind} repository that meets every on item passes, every on item read`, (t) => {
+  const root = make();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { code, out } = run(root);
-  assert.match(out, /reading .* as plugin\n/, `the repository was not read as a plugin:\n${out}`);
+  assert.match(out, new RegExp(`reading .* as ${kind}\\n`), `the repository was not read as ${kind}:\n${out}`);
   const m = /checklist: (\d+) of (\d+)/.exec(out);
   assert.ok(m && m[1] === m[2] && Number(m[2]) > 0, `the clean repository did not pass every on item:\n${out}`);
   assert.equal(code, 0, `the clean repository was refused:\n${out}`);
   assert.doesNotMatch(out, /no reader is named/, `an on item has no reader:\n${out}`);
 });
 
-// Each planted fault is refused: the run exits 1 and names the item that failed.
-for (const [what, id, plant] of [
+// Each planted fault is refused: the run exits 1 and names the item that failed. A fault planted
+// in the organisation's home says so; the rest are planted in the plugin.
+const ORG = true;
+const FAULTS_PLANTED = [
   ['a missing licence', 'SU10', (root) => rmSync(join(root, 'LICENSE'))],
   ['an action pinned by a tag', 'SU4', (root) => edit(root, '.github/workflows/ci.yml', `actions/checkout@${SHA}`, 'actions/checkout@v4')],
   ['a CLAUDE.md that is not @AGENTS.md', 'DA1', (root) => write(root, 'CLAUDE.md', 'Read AGENTS.md first.\n')],
@@ -77,9 +96,23 @@ for (const [what, id, plant] of [
   ['a committed compiled binary', 'SU13', (root) => write(root, 'tool', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]))],
   ['issue forms kept in a product repository', 'DP19', (root) => write(root, '.github/ISSUE_TEMPLATE/bug.yml', 'name: Bug\n')],
   ['no static analysis on pull requests', 'SU12', (root) => edit(root, '.github/workflows/ci.yml', `      - uses: github/codeql-action/init@${SHA}\n`, '')],
-]) {
+  ['a scanner named only in a comment', 'SU12', (root) => edit(root, '.github/workflows/ci.yml', `      - uses: github/codeql-action/init@${SHA}\n`, '      # semgrep scan runs elsewhere\n')],
+  ['a job on a self-hosted machine', 'SU6', (root) => edit(root, '.github/workflows/ci.yml', 'runs-on: ubuntu-latest', 'runs-on: [self-hosted, linux]')],
+  ['an AGENTS.md of 200 lines', 'DA2', (root) => write(root, 'AGENTS.md', 'Run npm test.\n'.repeat(200))],
+  ['a README with no picture in its first 50 lines', 'R2', (root) => write(root, 'README.md', `# Lanternfold\n\nLanternfold keeps a shared list of the tea your team has tried.\n${'\n'.repeat(55)}![Lanternfold tea list](${HOME}shot.png)\n`)],
+  ['a heading that starts with an emoji', 'R12', (root) => edit(root, 'README.md', '# Lanternfold', '# \u{1F375} Lanternfold')],
+  ['a marketing word in the README', 'R12', (root) => edit(root, 'README.md', 'tried.', 'tried, seamlessly.')],
+  ['a workflow on pull_request_target', 'SU5', (root) => edit(root, '.github/workflows/ci.yml', '  pull_request:\n', '  pull_request:\n  pull_request_target:\n')],
+  ['Dependabot updates with no cooldown', 'SU4', (root) => edit(root, '.github/dependabot.yml', '    cooldown:\n      default-days: 7\n', '')],
+  ['another workflow called at @main', 'SU4', (root) => write(root, '.github/workflows/call.yml', 'on: pull_request\npermissions: {}\njobs:\n  call:\n    uses: lanternfold/shared/.github/workflows/x.yml@main\n')],
+  ['a security policy with no timeline', 'SU1', (root) => write(root, 'SECURITY.md', '# Security\n\nWrite to keeper@example.com; we follow coordinated disclosure.\n'), ORG],
+  ['a profile with no logo pair', 'OR3', (root) => edit(root, 'profile/README.md', 'prefers-color-scheme: dark', 'min-width: 600px'), ORG],
+  ['no contributing guide', 'OR5', (root) => rmSync(join(root, 'CONTRIBUTING.md')), ORG],
+  ['blank issues left on in the home', 'DP19', (root) => edit(root, '.github/ISSUE_TEMPLATE/config.yml', 'blank_issues_enabled: false', 'blank_issues_enabled: true'), ORG],
+];
+for (const [what, id, plant, org] of FAULTS_PLANTED) {
   test(`${what} is refused (${id})`, (t) => {
-    const root = plugin();
+    const root = org ? orgHome() : plugin();
     t.after(() => rmSync(root, { recursive: true, force: true }));
     plant(root);
     const { code, out } = run(root);
@@ -88,6 +121,22 @@ for (const [what, id, plant] of [
     assert.match(out, new RegExp(`Checklist::.*\\b${id}\\b`), `${FAILS}: the error line does not name ${id}\n${out}`);
   });
 }
+
+// Every reader an on item names is seen failing: a new reader with no planted fault fails here.
+test('every reader named by an on file item has a planted fault that it refuses', () => {
+  const planted = new Set(FAULTS_PLANTED.map(([, id]) => id));
+  const unseen = JSON.parse(readFileSync(ITEMS, 'utf8')).filter((i) => i.state === 'on' && i.reader.startsWith('file:') && !planted.has(i.id)).map((i) => `${i.id} (${i.reader})`);
+  assert.deepEqual(unseen, [], `${FAILS}: these on readers are never seen failing: ${unseen.join(', ')}`);
+});
+
+test('the organisation\'s own CodeQL scan may be called at @main, as items.json allows', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  write(root, '.github/workflows/codeql.yml', 'on: pull_request\npermissions: {}\njobs:\n  codeql:\n    uses: dazzer-io/.github/.github/workflows/codeql.yml@main\n    permissions:\n      contents: read\n');
+  const { code, out } = run(root);
+  assert.match(out, /^pass +SU4:/m, `the allowed call at @main was refused:\n${out}`);
+  assert.equal(code, 0, `the allowed call at @main was refused:\n${out}`);
+});
 
 test('an item is switched in items.json: later lets a fault through, on refuses it, and an on item with no reader fails', (t) => {
   const root = plugin();
@@ -126,6 +175,7 @@ test('items.json holds all 83 items, each with a unique id and valid fields', ()
     if (!/^(file:[a-z][a-z-]*|live|judgment)$/.test(i.reader)) bad.push(`${i.id}: reader ${i.reader}`);
     if (i.repos !== 'all' && !(Array.isArray(i.repos) && i.repos.length && i.repos.every((k) => k === 'plugin' || k === 'org-home'))) bad.push(`${i.id}: repos ${JSON.stringify(i.repos)}`);
     if (!['on', 'off', 'later'].includes(i.state)) bad.push(`${i.id}: state ${i.state}`);
+    if (i.allowAtMain !== undefined && !(Array.isArray(i.allowAtMain) && i.allowAtMain.every((w) => typeof w === 'string' && !w.includes('@')))) bad.push(`${i.id}: allowAtMain is not a list of workflows`);
     if (i.state !== 'on' && !(typeof i.reason === 'string' && i.reason.trim() && !i.reason.includes('\n'))) bad.push(`${i.id}: ${i.state} with no one-line reason`);
   }
   assert.deepEqual(bad, [], `items.json holds invalid items:\n${bad.join('\n')}`);

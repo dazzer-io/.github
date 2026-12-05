@@ -148,8 +148,17 @@ const isWorkflow = (f, t) => {
 };
 // The prose of a file: all of a document, an issue form, a workflow or an action, the comments of
 // code and of other YAML. An action pinned by its full commit id (uses: owner/repo@<40 hex>) is
-// not a commit id named in prose: the commit-id fault reads no id that follows an @.
+// not a commit id named in prose: the commit-id fault reads no id that follows an @. A picture's
+// prose is what a reader sees or hears of it, its <title> and <text>, each read on the line it starts.
 const proseOf = (f, t) => {
+  if (/\.svg$/.test(f)) {
+    const lines = t.split('\n').map(() => '');
+    for (const m of t.matchAll(/<(title|text)\b[^>]*>([\s\S]*?)<\/\1>/g)) {
+      const at = t.slice(0, m.index).split('\n').length - 1;
+      lines[at] = `${lines[at]} ${m[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()}`.trim();
+    }
+    return lines;
+  }
   if (/\.md$/.test(f) || f.startsWith('.github/ISSUE_TEMPLATE/') || f === 'LICENSE' || isWorkflow(f, t)) return t.split('\n');
   const marker = /\.(?:mjs|js)$/.test(f) ? /^\s*(?:\/\/|\/?\*)|\s\/\/\s/ : /\.ya?ml$|CODEOWNERS$/.test(f) ? /^\s*#|\s#\s/ : null;
   if (!marker) return [];
@@ -185,6 +194,8 @@ test('no document or comment carries an internal reference: a decision number, a
     ['.github/workflows/invented.yml', wf, ['9 a decision number']],
     ['invented/action.yml', 'name: Invented\ndescription: Says hello (decision 12).\nruns:\n  using: composite\n  steps: []', ['2 a decision number']],
     ['.github/invented.yml', 'version: 2 # decision 12\nnote: decision 12', ['1 a decision number']],
+    // A picture's prose is its title and its text, wherever a tag breaks them; its attributes are drawing.
+    ['brand/invented.svg', '<svg xmlns="http://www.w3.org/2000/svg" id="D12">\n<title>Notes (decision 12)</title>\n<text x="1"><tspan>Ben</tspan>\n<tspan>said so</tspan></text>\n</svg>', ['2 a decision number', '3 a person']],
   ]) {
     const got = faultsOf(f, t);
     if (JSON.stringify(got) !== JSON.stringify(want)) misses.push(`Could not find the invented ${f} read with faults ${JSON.stringify(want)}: ${JSON.stringify(got)} found`);
@@ -209,4 +220,77 @@ test('a private repository is found in prose through the one-way list alone', ()
   ]) if (match(line).length !== want) misses.push(`Could not find ${want} private name(s) in "${line}": ${match(line).length} found`);
   assert.ok(!misses.length, misses.join('\n'));
   assert.ok(match('dazzer-io/brackwater').every((h) => /^[0-9a-f]{64}$/.test(h)), 'Could not find the finding told by its hash alone');
+});
+
+// The front page a stranger meets on github.com/dazzer-io: the brand files, the profile that opens
+// with the logo, the line and the signature picture, and the mailboxes the community files name.
+// The profile names its pictures by their raw address on main, because the organisation page
+// renders the README outside this repository's folders.
+const RAW = 'https://raw.githubusercontent.com/dazzer-io/.github/main/';
+const BRAND_SVG = ['brand/logo-light.svg', 'brand/logo-dark.svg', 'brand/mark.svg', 'brand/team-memory-light.svg', 'brand/team-memory-dark.svg'];
+const LINE = "Your team's decisions, in the AI tools you already use.";
+const SENTENCE = "Your team settles something in one AI chat, and the next chat never hears about it. Dazzer keeps what you decide, with who said it and when, and your AI checks it before it answers, in Claude, Codex, Cursor or GitHub Copilot.";
+const CAPTION = "Maya decided it in Claude on Monday. On Thursday, Sam's AI in Cursor already knew.";
+// The plugin does not run in the ChatGPT app, so the front page never shows it there.
+const NOT_SHOWN = 'ChatGPT';
+// The website's former headline, retired from the public front page.
+const OLD_LINE = 'Say it in ' + 'Claude. Find it in GPT.';
+const REFUSED_IN_SVG = [
+  ['a script', /<script\b/i], ['an event attribute', /\son[a-z]+\s*=/i], ['a link (href or xlink:href)', /\bhref\s*=/i],
+  ['a url(', /url\(/i], ['an @import', /@import\b/i], ['a data: address', /\bdata:/i],
+];
+const FRONT_FAULT = 'the profile page lacks the logo, the line or the picture, or a community file lacks its mailbox';
+
+test('the front page holds the brand files, a profile that opens with the logo, the line and the signature picture, and the community files name their mailboxes', () => {
+  const misses = [];
+  for (const f of [...BRAND_SVG, 'brand/share.png', 'brand/README.md']) if (!existsSync(at(f))) misses.push(`Could not find ${f}`);
+  for (const f of BRAND_SVG) {
+    const t = text(f);
+    if (t === null) continue;
+    if (t.includes(OLD_LINE)) misses.push(`Could not find ${f} free of the retired line ${OLD_LINE}`);
+    if (t.includes(NOT_SHOWN)) misses.push(`Could not find ${f} free of ${NOT_SHOWN}`);
+    if (/^brand\/team-memory/.test(f) && !t.includes(CAPTION)) misses.push(`Could not find ${f} captioned ${CAPTION}`);
+    if (!/^(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[\d.\s-]+"/.test(t.trim()) || !/<\/svg>\s*$/.test(t)) misses.push(`Could not find ${f} as an SVG with a viewBox`);
+    // GitHub shows an SVG as an image: it loads no font and no outside file, so the logo's word is drawn.
+    if (/^brand\/(?:logo|mark)/.test(f) && /<text\b/.test(t)) misses.push(`Could not find ${f} free of <text>: its word must be drawn as outlines`);
+  }
+  // Every picture in brand/ is drawn whole: no script, no event handler and nothing it would fetch or embed.
+  for (const f of readdirSync(at('brand')).filter((n) => n.endsWith('.svg')).map((n) => `brand/${n}`)) {
+    const t = text(f);
+    for (const [what, re] of REFUSED_IN_SVG) if (re.test(t)) misses.push(`Could not find ${f} free of ${what}`);
+  }
+  if (existsSync(at('brand/share.png'))) {
+    const png = readFileSync(at('brand/share.png'));
+    const isPng = png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && png.toString('latin1', 12, 16) === 'IHDR';
+    const size = isPng ? `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}` : 'not a PNG';
+    if (size !== '1280x640') misses.push(`Could not find brand/share.png as a 1280x640 PNG: it reads ${size}`);
+  }
+  const profile = text('profile/README.md');
+  if (profile === null) misses.push('Could not find profile/README.md');
+  else {
+    if (profile.includes(OLD_LINE)) misses.push(`Could not find profile/README.md free of the retired line ${OLD_LINE}`);
+    if (profile.includes(NOT_SHOWN)) misses.push(`Could not find profile/README.md free of ${NOT_SHOWN}`);
+    const lines = profile.trimEnd().split('\n').length;
+    if (lines > 22) misses.push(`Could not find profile/README.md at most 22 lines long: it has ${lines}`);
+    const first = profile.indexOf('<picture>');
+    // A centred picture needs one wrapper around it; nothing else may come before the logo.
+    if (first < 0 || !/^(?:<(?:div|p) align="center">)?$/.test(profile.slice(0, first).trim())) misses.push('Could not find profile/README.md opening with a <picture>');
+    for (const w of [
+      `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/logo-dark.svg">`, `<img src="${RAW}brand/logo-light.svg" alt="Dazzer"`,
+      `**${LINE}**`, SENTENCE,
+      `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/team-memory-dark.svg">`, `<img src="${RAW}brand/team-memory-light.svg" alt="`,
+      'support@dazzer.io', 'https://github.com/dazzer-io/.github/blob/main/SECURITY.md', 'MIT',
+    ]) if (!profile.includes(w)) misses.push(`Could not find profile/README.md saying ${w}`);
+    for (const piece of profile.split(RAW).slice(1)) {
+      const f = /^[\w./-]+/.exec(piece)?.[0] ?? '';
+      if (!f || !existsSync(at(f))) misses.push(`Could not find ${f || 'a file name after ' + RAW}, which profile/README.md shows`);
+    }
+  }
+  for (const [f, mailbox] of [['SECURITY.md', 'security@dazzer.io'], ['CONTRIBUTING.md', 'support@dazzer.io'], ['.github/ISSUE_TEMPLATE/config.yml', 'support@dazzer.io']]) {
+    const t = text(f);
+    if (t !== null && !t.includes(mailbox)) misses.push(`Could not find ${f} naming ${mailbox}`);
+  }
+  const brand = text('brand/README.md');
+  if (brand !== null) for (const w of ['logo-light.svg', 'logo-dark.svg', 'mark.svg', 'team-memory-light.svg', 'team-memory-dark.svg', 'share.png', 'trademarks of Dazzer']) if (!brand.includes(w)) misses.push(`Could not find brand/README.md saying ${w}`);
+  assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines: ${FRONT_FAULT})`);
 });

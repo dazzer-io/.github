@@ -31,8 +31,10 @@
 //   - its three jobs, analyze, upload and complete, line for line where it matters: analyze holds
 //     contents: read and actions: read and nothing more, runs one language per matrix entry, read
 //     from the input, and runs the guard, the trusted-publisher step and then exactly four steps (a
-//     checkout of one commit keeping no credential, CodeQL's init with build-mode none and the
-//     security-extended suite, analyze with upload: never and the category /language:<language>,
+//     checkout of one commit keeping no credential, CodeQL's init with build-mode none, the
+//     security-extended suite and an inline config, CONFIG below, holding paths-ignore alone, so
+//     test files are left out and production code is read with the same queries,
+//     analyze with upload: never and the category /language:<language>,
 //     and the results kept as an artifact); upload, one job named Upload CodeQL results (one
 //     fixed name) and no matrix, runs on GitHub's own ubuntu-latest, written as
 //     a literal label, is the only job holding security-events: write (which keeps the write
@@ -402,6 +404,19 @@ const NARROWED = 'the scan was narrowed';
 // Every list of the languages the guard takes a caller may name, each in the guard's order.
 const LISTS = ALLOWED.reduce((all, l) => [...all, ...all.map((x) => [...x, l])], [[]]).filter((x) => x.length);
 const ALL_SUCCEEDED = "${{ needs.analyze.result == 'success' }}";
+// What the scan leaves out: test files, which are never shipped, though each of their alerts stood
+// open as a finding to answer. The list sits inline in init's config, in this file, so no scanned
+// change can edit it; the config holds paths-ignore alone, so production code keeps the same queries.
+const TEST_PATHS = ['**/test/**', '**/tests/**', '**/__tests__/**', '**/*.test.*', '**/*.spec.*', '**/test_*.py'];
+// init's config input as GitHub hands it to the action, a literal | block's text.
+const CONFIG = ['paths-ignore:', ...TEST_PATHS.map((p) => `  - '${p}'`), ''].join('\n');
+const SKIPS_TESTS = 'the shared scan does not leave test files out';
+// The config as the action reads it (a YAML document), or null when it is no text yaml can read.
+function configOf(text) {
+  if (typeof text !== 'string') return null;
+  const d = parseDocument(text);
+  return d.errors.length ? null : d.toJS();
+}
 
 function judgeShared(text) {
   const refusals = [];
@@ -553,8 +568,15 @@ function judgeShared(text) {
   const named = String(options[0]?.[1] ?? '').match(/--model-packs=([^"@]+)@([^"]+)"/);
   if (!named || `.codeql/packages/${named[1]}/${named[2]}` !== PACK_DIR) no(`the option naming the pack the trusted-publisher step writes, ${PACK_NAME}@${PACK_VERSION}`, `for actions it names ${show(named ? `${named[1]}@${named[2]}` : options[0]?.[1])}`);
   if (!same(checkout?.with, { 'fetch-depth': '1', 'persist-credentials': 'false' })) no('a checkout of one commit keeping no credential (fetch-depth: 1, persist-credentials: false, and nothing else)', `the checkout takes ${show(checkout?.with)}`);
-  if (!same(init?.with, { languages: LANGUAGE, 'build-mode': 'none', queries: 'security-extended' })) no('init with the language, build-mode none and the security-extended suite, and nothing else', `init takes ${show(init?.with)}`);
+  if (!same(init?.with, { languages: LANGUAGE, 'build-mode': 'none', queries: 'security-extended', config: CONFIG })) no('init with the language, build-mode none, the inline config leaving test files out and the security-extended suite, and nothing else', `init takes ${show(init?.with)}`);
   if (init?.with?.queries !== 'security-extended') no('the security-extended suite on every analysis', `${NARROWED}: init's queries read ${show(init?.with?.queries)}`);
+  const config = configOf(init?.with?.config);
+  const ignored = Array.isArray(config?.['paths-ignore']) ? config['paths-ignore'] : [];
+  const scanned = TEST_PATHS.filter((p) => !ignored.includes(p));
+  if (scanned.length) no(`init's config leaving out every test file, ${TEST_PATHS.join(', ')}`, `${SKIPS_TESTS}: init's config reads ${show(init?.with?.config)}, so ${show(scanned)} are still scanned, and each alert in a file that is never shipped stands open as a finding to answer`);
+  if (!same(config, { 'paths-ignore': TEST_PATHS }) || init?.with?.config !== CONFIG) {
+    no(`init's config holding paths-ignore alone, exactly ${show(TEST_PATHS)}, written as this test holds it`, `it reads ${show(init?.with?.config)}, and a query, a pack or another path there would change how production code is scanned`);
+  }
   const aw = analyze?.with ?? {};
   if (!same(aw, { category: CATEGORY, upload: 'never', 'upload-database': 'false', output: RESULTS, 'post-processed-sarif-path': SARIF })) {
     no(`the analyze step with the category ${CATEGORY}, upload: never, upload-database: false and its two outputs, ${RESULTS} and ${SARIF}, and nothing else`, `analyze takes ${show(analyze?.with)}`);
@@ -755,6 +777,11 @@ plant('a narrower query suite', (t) => t.replace('queries: security-extended', '
 plant('the query suite dropped', (t) => t.replace('          queries: security-extended\n', ''), [/the security-extended suite on every analysis in the shared scan \S+: the scan was narrowed: init's queries read undefined/]);
 plant('javascript-typescript dropped from the scan', (t) => t.replace('  actions | javascript-typescript | python) ;;', '  actions | python) ;;'), [/a guard taking exactly/, /every language it scanned, actions, javascript-typescript, python, still taken in the shared scan \S+: the scan was narrowed: .* refuses \["javascript-typescript"\]/]);
 plant('an init config file', intoWith(`${CODEQL}init`, ['          config-file: ./.github/codeql.yml']), /security-extended suite, and nothing else/);
+// The inline config: test files left out, and nothing else changed.
+const CONFIG_LIST = '            paths-ignore:\n';
+plant('queries added to init\'s config', (t) => t.replace(CONFIG_LIST, `            queries:\n              - uses: security-and-quality\n${CONFIG_LIST}`), [/security-extended suite, and nothing else/, /init's config holding paths-ignore alone/]);
+plant('a production path left out by init\'s config', (t) => t.replace("              - '**/test_*.py'\n", "              - '**/test_*.py'\n              - '**/src/**'\n"), [/security-extended suite, and nothing else/, /init's config holding paths-ignore alone, .*: it reads .*\*\*\/src\/\*\*/s]);
+plant('spec files no longer left out', (t) => t.replace("              - '**/*.spec.*'\n", ''), new RegExp(`init's config leaving out every test file, .*: ${SKIPS_TESTS}: .*\\["\\*\\*/\\*\\.spec\\.\\*"\\] are still scanned`, 's'));
 plant('the analyze step uploading on its own', (t) => t.replace('          upload: never\n', '          upload: always\n'), /the analyze step with the category/);
 plant('another category on the analyze step', (t) => t.replace(`          category: ${CATEGORY}\n          upload: never`, `          category: /scan:\${{ matrix.language }}\n          upload: never`), /the analyze step with the category \/language:/);
 plant('an empty artifact allowed', (t) => t.replace('          if-no-files-found: error\n', '          if-no-files-found: warn\n'), /the results kept as the artifact/);

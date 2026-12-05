@@ -19,6 +19,12 @@
 # workflow, not the automatic setup, so whether each alert carries on by its rule and fingerprint,
 # rather than closing and opening again, is read on a calling repository's first run on main, not
 # promised here.
+#   - Test files are left out: every file under a folder named test, tests or __tests__, every
+#     *.test.* and *.spec.* file, and every Python test_*.py. They are never shipped, yet each
+#     alert in one stood open as a finding someone had to answer. init is handed the list inline,
+#     as its config input holding paths-ignore and nothing else, so production code is read with
+#     the same security-extended queries. The list lives here, never in a configuration file of
+#     the scanned repository, so no change being scanned can edit it.
 #
 # ONLY THREE LANGUAGES. The analysis's first step refuses any language but actions,
 # javascript-typescript and python, the three the organisation's repositories scan today.
@@ -70,7 +76,8 @@
 #     manual says the option omits "extension packs stored in the database during database
 #     creation, either from a Code Scanning configuration file or from extension files stored in
 #     the 'extensions' directory of the analyzed codebase" (CodeQL CLI manual, database
-#     run-queries, --no-database-extension-packs); this scan names no configuration file.
+#     run-queries, --no-database-extension-packs); this scan names no configuration file, and
+#     its inline config (WHAT IT SCANS above) holds paths-ignore alone, no pack.
 #   - A repository that wants models of its own asks for them here, in the shared scan, where a
 #     change to them is reviewed.
 #
@@ -224,6 +231,16 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
+          # Test files are left out (WHAT IT SCANS above); the config holds paths-ignore alone, so
+          # production code is read with the same queries.
+          config: |
+            paths-ignore:
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/__tests__/**'
+              - '**/*.test.*'
+              - '**/*.spec.*'
+              - '**/test_*.py'
 
       # upload: never keeps the token read-only; the post-processed results are what an upload
       # would send. The database is not uploaded either, since that also needs security-events: write.

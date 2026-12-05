@@ -17,6 +17,9 @@ const FIXTURES = path.join(here, 'fixtures', 'leak-check');
 const SCAN = path.join(here, '..', 'leak-check', 'scan.mjs');
 const REFUSAL = /^no one-way hash list\b/;
 const NOT_REFUSED = 'a new leak finding was not refused';
+// The fixture list's invented key, handed to the scanner as LEAK_CHECK_KEY.
+const KEY = 'invented-fixture-key-not-a-real-secret';
+const ENV = { ...process.env, LEAK_CHECK_KEY: KEY };
 
 // Loaded by hand, so a scanner that is not there yet fails each test in words, not at import.
 const load = async (file) => {
@@ -32,7 +35,7 @@ const refusalOf = (read) => {
   try { read(); return null; } catch (e) { return e.message; }
 };
 const expectRefusal = (file, what) => {
-  const said = refusalOf(() => hashes.loadHashes(file));
+  const said = refusalOf(() => hashes.loadHashes(file, KEY));
   assert.match(said ?? '(accepted)', REFUSAL, `${what} was read as a hash list: the scanner must stop red saying "no one-way hash list", and it said ${said ?? 'nothing (it accepted the list)'}`);
   return said;
 };
@@ -77,20 +80,20 @@ test('a hash that is short or in capitals is not a one-way hash entry', () => {
 test('a list of one-way hashes is read, and a name hashes to one of its entries', () => {
   const dir = tmp();
   const file = path.join(dir, 'hashes.json');
-  const entry = typeof hashes.oneWay === 'function' ? hashes.oneWay('Orchard-Ledger ') : null;
+  const entry = typeof hashes.oneWay === 'function' ? hashes.oneWay('Orchard-Ledger ', KEY) : null;
   assert.match(entry ?? '', /^[0-9a-f]{64}$/, `oneWay did not give a 64-character hex hash: ${entry ?? hashes.missing}`);
   fs.writeFileSync(file, JSON.stringify({ repositories: [entry], people: ['b'.repeat(64)] }));
-  const said = refusalOf(() => hashes.loadHashes(file));
+  const said = refusalOf(() => hashes.loadHashes(file, KEY));
   assert.equal(said, null, `a list of one-way hashes was refused: ${said}`);
-  const list = hashes.loadHashes(file);
+  const list = hashes.loadHashes(file, KEY);
   assert.equal(list.size, 2, `the list holds 2 hashes and was read as ${list.size}`);
-  assert.ok(list.has(hashes.oneWay('orchard-ledger')), 'a name in the list was not found in it');
+  assert.ok(list.has(hashes.oneWay('orchard-ledger', KEY)), 'a name in the list was not found in it');
 });
 
 test('the scanner run from the command line stops red on an empty hash list, before reading anything', () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'notes.md'), 'nothing private here\n');
-  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'empty-hashes.json'), '--root', dir, 'notes.md'], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'empty-hashes.json'), '--root', dir, 'notes.md'], { encoding: 'utf8', env: ENV });
   const said = `${r.stdout}${r.stderr}`;
   assert.notEqual(r.status, 0, `the scanner passed on an empty list, which must stop it saying "no one-way hash list": ${said}`);
   assert.match(said, /no one-way hash list/, `the scanner stopped without saying "no one-way hash list": ${said}`);
@@ -101,7 +104,7 @@ test('the scanner run from the command line stops red on an empty hash list, bef
 
 // These run the scanner itself, so its exit is what is judged, not a helper it might not call.
 const runScan = (dir, files) => {
-  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', dir, ...files], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', dir, ...files], { encoding: 'utf8', env: ENV });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 };
 const noticeOf = (out) => (out.match(/^::notice title=Leak check::(.*)$/m) ?? [])[1] ?? '';
@@ -172,7 +175,7 @@ test('a run that read no tracked file stops red saying it read nothing, never "0
   const dir = tmp();
   const g = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
   g('init', '-q');
-  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', dir], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', dir], { encoding: 'utf8', env: ENV });
   const out = `${r.stdout}${r.stderr}`;
   assert.notEqual(r.status, 0, `a run that read no file passed: ${out}`);
   assert.match(out, /read nothing/, `the run does not say it read nothing: ${out}`);
@@ -209,7 +212,7 @@ test('a ref holding a file with no text is unknown, never read clean', async () 
 
 test('a folder git cannot list is refused without printing its path or git\'s message', () => {
   const root = path.join(tmp(), 'lantern-vault');
-  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', root], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [SCAN, '--hashes', path.join(FIXTURES, 'hashes.json'), '--root', root], { encoding: 'utf8', env: ENV });
   const out = `${r.stdout}${r.stderr}`;
   assert.notEqual(r.status, 0, `a folder git could not list passed: ${out}`);
   assert.match(out, /could not list the files git tracks/, `the run does not say it could not list the files: ${out}`);
@@ -243,7 +246,7 @@ test('a private name in the --hashes, --known, --root or --refs argument, or as 
     ['a --root folder git cannot list', ['--hashes', good, '--root', path.join(base, 'gone')]],
   ];
   for (const [what, args] of cases) {
-    const r = spawnSync(process.execPath, [SCAN, ...args], { encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file' } });
+    const r = spawnSync(process.execPath, [SCAN, ...args], { encoding: 'utf8', env: { ...ENV, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'file' } });
     const out = `${r.stdout}${r.stderr}`;
     assert.ok(out.trim().length > 0, `${what}: the run printed nothing`);
     for (const p of PRIVATE) assert.ok(!out.includes(p), `${NOT_REFUSED}: ${what} put a private name (${p}) in the output: ${out}`);

@@ -129,14 +129,17 @@ const FAULTS = [
   ['a private path', /(?:^|[\s(`'"])(?:~\/(?:Dev|Desktop|Documents)\b|\/Users\/|work\/[a-z])|\.claude\//],
   ['a commit id', /(?<![\w@./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])/],
 ];
-// The leak check's own list; while it is not written yet, the run says so and reads no private name
-// beyond the faults above, and the leak check step of the decide-tests check stops red on its absence.
+// The leak check's own list, keyed with the organisation's key, read from LEAK_CHECK_KEY as the scanner
+// reads it. While the list is not written yet, or no key is set, the run says so and reads no private
+// name beyond the faults above; the leak check step of the decide-tests check, which is handed the key,
+// stops red on a missing list.
 const LIST = at('leak-check/hashes.json');
+const KEY = process.env.LEAK_CHECK_KEY;
 // A matcher over a one-way list's private repositories: a line gives the hashes of the private
 // names it holds, matched as the leak check matches them (beside the owner, or alone when hyphenated).
-const privateNames = (file) => {
-  const { repositories, salt } = loadList(file);
-  const match = matcher({ salt, repositories, all: repositories }, { owner: 'dazzer-io' });
+const privateNames = (file, key) => {
+  const { repositories } = loadList(file, key);
+  const match = matcher({ key, repositories, all: repositories }, { owner: 'dazzer-io' });
   return { size: repositories.size, match: (line) => match(line, '').map((f) => f.hash) };
 };
 // A workflow or an action: a YAML file whose top holds jobs (a workflow, a caller's included) or runs
@@ -168,9 +171,9 @@ const proseOf = (f, t) => {
 test('no document or comment carries an internal reference: a decision number, a task id, a person, a private repository, a private path, a commit id or a promise the checks do not keep', (ctx) => {
   const files = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean).filter((f) => !f.startsWith('test/fixtures/'));
   assert.ok(files.includes('README.md') && files.includes('leak-check/scan.mjs'), `Could not find this repository's files as git tracks them: ${files.length} read`);
-  const names = existsSync(LIST) ? privateNames(LIST) : null;
+  const names = existsSync(LIST) && KEY ? privateNames(LIST, KEY) : null;
   if (names) assert.ok(names.size >= 1, `Could not find the private repositories in leak-check/hashes.json: ${names.size} found`);
-  else ctx.diagnostic('leak-check/hashes.json is not written yet: no private repository name read here');
+  else ctx.diagnostic(KEY ? 'leak-check/hashes.json is not written yet: no private repository name read here' : 'no key in LEAK_CHECK_KEY: the keyed list cannot be read, so no private repository name is read here');
   const misses = [];
   let read = 0;
   for (const f of files) {
@@ -209,9 +212,9 @@ test('no document or comment carries an internal reference: a decision number, a
 test('a private repository is found in prose through the one-way list alone', () => {
   const dir = mkdtempSync(join(tmpdir(), 'front-door-'));
   const file = join(dir, 'hashes.json');
-  const salt = 'invented-salt';
-  writeFileSync(file, JSON.stringify({ salt, repositories: ['quillon-harbour', 'brackwater'].map((n) => oneWay(n, salt)) }));
-  const { size, match } = privateNames(file);
+  const key = 'invented-key';
+  writeFileSync(file, JSON.stringify({ repositories: ['quillon-harbour', 'brackwater'].map((n) => oneWay(n, key)) }));
+  const { size, match } = privateNames(file, key);
   assert.equal(size, 2, `Could not find both invented names in the list: ${size} read`);
   const misses = [];
   for (const [line, want] of [
@@ -291,6 +294,20 @@ test('the front page holds the brand files, a profile that opens with the logo, 
     if (t !== null && !t.includes(mailbox)) misses.push(`Could not find ${f} naming ${mailbox}`);
   }
   const brand = text('brand/README.md');
-  if (brand !== null) for (const w of ['logo-light.svg', 'logo-dark.svg', 'mark.svg', 'team-memory-light.svg', 'team-memory-dark.svg', 'share.png', 'trademarks of Dazzer']) if (!brand.includes(w)) misses.push(`Could not find brand/README.md saying ${w}`);
+  if (brand !== null) for (const w of ['logo-light.svg', 'logo-dark.svg', 'mark.svg', 'team-memory-light.svg', 'team-memory-dark.svg', 'share.png']) if (!brand.includes(w)) misses.push(`Could not find brand/README.md saying ${w}`);
   assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines: ${FRONT_FAULT})`);
+});
+
+// The code is MIT; the name, logo and brand pictures are not. The licence names the company, and both
+// READMEs carve the brand out of it, so nobody reads the pictures as free to reuse.
+test('the licence names Dazzer Ltd., and the READMEs keep the name, logo and brand pictures out of MIT', () => {
+  const misses = [];
+  const licence = text('LICENSE') ?? '';
+  if (!licence.includes('Copyright (c) 2026 Dazzer Ltd.')) misses.push('Could not find LICENSE reading "Copyright (c) 2026 Dazzer Ltd."');
+  if (!licence.startsWith('MIT License')) misses.push('Could not find LICENSE as the MIT License');
+  for (const f of ['README.md', 'brand/README.md']) {
+    const t = (text(f) ?? '').replace(/\s+/g, ' ');
+    if (!/name, logo and brand pictures are trademarks of Dazzer Ltd\. and are not licensed under MIT/.test(t)) misses.push(`Could not find ${f} saying the name, logo and brand pictures are trademarks of Dazzer Ltd. and are not licensed under MIT`);
+  }
+  assert.ok(!misses.length, misses.join('\n'));
 });

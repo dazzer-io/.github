@@ -13,6 +13,9 @@ import { oneWay, loadHashes } from '../leak-check/hashes.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAULT = 'a private repository name has no hash';
+const NO_KEY = 'the public name list can be checked without the key';
+// An invented key, kept in the names file as the real one is, outside every repository.
+const KEY = 'invented-maker-key-0123456789abcdef';
 
 // Loaded by hand, so a maker that is not there yet fails each test in words, not at import.
 let maker;
@@ -28,9 +31,10 @@ const ADDRESSES = ['orla@example.invalid'];
 const PLAIN = [...REPOS.map((r) => r.name), ...PEOPLE, ...ADDRESSES];
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'leak-check-hashes-'));
-const namesFile = (dir) => {
+// keyed: { key } to write instead of KEY; { key: undefined } writes none.
+const namesFile = (dir, keyed = {}) => {
   const file = path.join(dir, 'names.json');
-  fs.writeFileSync(file, JSON.stringify({ people: PEOPLE, addresses: ADDRESSES }));
+  fs.writeFileSync(file, JSON.stringify({ key: KEY, people: PEOPLE, addresses: ADDRESSES, ...keyed }));
   return file;
 };
 
@@ -60,23 +64,25 @@ test('the list holds a hash for every private and internal repository and every 
   const written = fs.readFileSync(out, 'utf8');
   noPlainName(written, 'the written list');
   noPlainName(said, 'what the maker printed');
+  assert.ok(!written.includes(KEY) && !said.includes(KEY), `${NO_KEY}: the maker wrote or printed its key`);
   const list = JSON.parse(written);
-  assert.ok(typeof list.salt === 'string' && list.salt.length > 0, 'the list holds no salt: its hashes are not salted');
-  const hash = (name) => oneWay(name, list.salt);
+  assert.ok(!('salt' in list), `${NO_KEY}: the list carries a salt beside its hashes`);
+  const hash = (name) => oneWay(name, KEY);
   for (const r of REPOS.filter((r) => r.visibility !== 'public')) {
     assert.ok(list.repositories.includes(hash(r.name)), `${FAULT}: the ${r.visibility} repository is missing from the list`);
   }
   assert.ok(!list.repositories.includes(hash('open-lantern')), 'a public repository name was hashed: the list holds private names only');
   for (const p of PEOPLE) assert.ok(list.people.includes(hash(p)), 'a person named in the names file has no hash');
   for (const a of ADDRESSES) assert.ok(list.addresses.includes(hash(a)), 'an address named in the names file has no hash');
-  assert.ok(loadHashes(out).size >= 5, 'the leak check does not accept the list the maker wrote');
+  assert.ok(loadHashes(out, KEY).size >= 5, 'the leak check does not accept the list the maker wrote');
 });
 
 test('--check passes while every private repository has a hash', async () => {
   const dir = tmp();
   const out = path.join(dir, 'hashes.json');
-  await run(['--names', namesFile(dir), '--out', out]);
-  const { code, said } = await run(['--check', '--hashes', out]);
+  const names = namesFile(dir);
+  await run(['--names', names, '--out', out]);
+  const { code, said } = await run(['--check', '--hashes', out, '--names', names]);
   assert.equal(code, 0, `--check failed on a complete list: ${said}`);
 });
 
@@ -84,9 +90,10 @@ test('--check fails, naming no name, when a private or internal repository appea
   for (const visibility of ['private', 'internal']) {
     const dir = tmp();
     const out = path.join(dir, 'hashes.json');
-    await run(['--names', namesFile(dir), '--out', out]);
+    const names = namesFile(dir);
+    await run(['--names', names, '--out', out]);
     const grown = [...REPOS, { name: 'Brindle-Harbour', visibility }];
-    const { code, said } = await run(['--check', '--hashes', out], grown);
+    const { code, said } = await run(['--check', '--hashes', out, '--names', names], grown);
     assert.notEqual(code, 0, `${FAULT}: --check passed while a new ${visibility} repository had none`);
     assert.match(said, new RegExp(FAULT), `--check failed without saying "${FAULT}": ${said}`);
     assert.ok(!said.includes('Brindle-Harbour'), '--check printed the plain name of the repository it found missing');
@@ -117,4 +124,15 @@ test('an empty repository listing is refused, never read as no private names', a
   const dir = tmp();
   const r = await run(['--names', namesFile(dir), '--out', path.join(dir, 'hashes.json')], []);
   assert.notEqual(r.code, 0, 'the maker wrote a list from an empty repository listing');
+});
+
+test('a names file with no key, or a short one, stops the maker red saying "no key", and writes nothing', async () => {
+  for (const key of [undefined, '', 'short-key']) {
+    const dir = tmp();
+    const out = path.join(dir, 'hashes.json');
+    const r = await run(['--names', namesFile(dir, { key }), '--out', out]);
+    assert.notEqual(r.code, 0, `${NO_KEY}: the maker wrote a list with ${JSON.stringify(key)} for a key`);
+    assert.match(r.said, /no key/, `${NO_KEY}: the maker stopped without saying "no key": ${r.said}`);
+    assert.ok(!fs.existsSync(out), `${NO_KEY}: the maker wrote a list with ${JSON.stringify(key)} for a key`);
+  }
 });

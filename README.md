@@ -121,5 +121,6 @@ The tests read fixtures only: nothing reaches the network.
 ## Contributing and licence
 
 Issues are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). The code here is released under the
-[MIT License](LICENSE). The Dazzer name and logo are trademarks of Dazzer; you are welcome to use
-them to refer to the project, but not in a way that suggests Dazzer endorses you or your work.
+[MIT License](LICENSE). The Dazzer name, logo and brand pictures are trademarks of Dazzer Ltd. and
+are not licensed under MIT; you are welcome to use them to refer to the project, but not in a way
+that suggests Dazzer endorses you or your work.

@@ -4,7 +4,8 @@
 # The repository ruleset requires a check named "decide-tests" from GitHub Actions; that
 # check is this job's check run, so the job's name must stay exactly "decide-tests"
 # (test/decide-tests-workflow.test.mjs holds it there). The tests read fixtures only:
-# no network, no secrets, read-only token.
+# no network, no secrets, read-only token. The one secret the workflow names is the leak
+# check's key, handed to the leak check step alone.
 #
 # It runs on GitHub's ubuntu-latest. It asks setup-node for Node 24, then installs the one
 # package the tests read, the YAML reader they read workflows with, pinned in
@@ -15,7 +16,9 @@
 # file and every branch, tag and pull request ref, so the required check refuses a change that adds
 # a private name and carries the leak check's notice. The checkout brings every branch and tag
 # (fetch-depth: 0); the check fetches the pull request refs itself, reading the public remote
-# with no credential kept.
+# with no credential kept. Its list is keyed, so the step is handed the organisation secret
+# LEAK_CHECK_KEY; GitHub hands no secret to a pull request from a fork, so there the check reads
+# red and says why.
 #
 # Before the tests it reads this repository against the public repository checklist (./checklist,
 # the change's own copy), so a required checklist item that fails refuses the change, and the log
@@ -47,6 +50,8 @@ jobs:
 
       - name: Read every file and ref for private names
         uses: ./leak-check
+        with:
+          key: ${{ secrets.LEAK_CHECK_KEY }}
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

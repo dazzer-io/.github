@@ -57,7 +57,7 @@
 //     the queue's base, follows every next page, and fails closed on an answer it cannot read, a
 //     broken next link, and a ref with no analysis;
 //   - every action is pinned by commit, and CodeQL's three actions share one pin, PIN below: the
-//     github/codeql-action v4.39.3;
+//     github/codeql-action v4.39.5;
 //   - dazzer-io is a trusted publisher for the analysis of actions alone:
 //     the analysis's second step, before the checkout, written exactly as TRUST below, runs only
 //     when the language is actions (if: ACTIONS_ONLY), holds exactly name, if and run, so it is
@@ -104,8 +104,8 @@ const LANGUAGES = '${{ fromJSON(inputs.languages) }}';
 const LANGUAGE = '${{ matrix.language }}';
 const CATEGORY = '/language:${{ matrix.language }}';
 const ARTIFACT = 'codeql-sarif-${{ matrix.language }}';
-// github/codeql-action v4.39.3.
-const PIN = '33d7b85da1a04171e211befe2c739303b9a4c066';
+// github/codeql-action v4.39.5.
+const PIN = '915412ff23e8b7659517e607487dbeae018f2934';
 const CODEQL = 'github/codeql-action/';
 // The output and the results' path, by value: analyze writes there, upload-artifact keeps it,
 // download-artifact fetches into it and upload-sarif sends it.
@@ -646,7 +646,9 @@ function judgeShared(text) {
     if (!/^[0-9a-f]{40}$/.test(refOf(st))) no(`a commit as the ref of ${actionOf(st)}`, `it is used at ${show(st?.uses)}`);
   }
   const codeqlRefs = used.filter((st) => actionOf(st).startsWith(CODEQL)).map(refOf);
-  if (!codeqlRefs.length || codeqlRefs.some((r) => r !== PIN)) no(`one pin, ${PIN} (v4.39.3), for CodeQL's actions`, `they are used at ${show(codeqlRefs)}`);
+  // All of them on one other commit is the shape of an update the test has not followed.
+  const moved = codeqlRefs.length > 0 && new Set(codeqlRefs).size === 1;
+  if (!codeqlRefs.length || codeqlRefs.some((r) => r !== PIN)) no(`one pin, ${PIN} (v4.39.5), for CodeQL's actions`, moved ? `every one is used at ${codeqlRefs[0]}; if that is the update, the test still holds the old CodeQL pin` : `they are used at ${show(codeqlRefs)}`);
   return refusals;
 }
 
@@ -782,7 +784,7 @@ plant('upload-sarif sending another file', (t) => t.replace(`          sarif_fil
 plant('every language fetched into one folder', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u && /^ {10}(path|sarif_file): /.test(l) ? l.replace(/codeql-sarif-(actions|javascript-typescript|python)$/, 'codeql-sarif') : l)).join('\n'); }, [/fetched by name and path alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-python, a folder of its own/, /the upload sending, for a caller naming \["actions","python"\], .*each language's results fetched into a folder of its own/]);
 // Pins.
 plant('an action by tag', (t) => t.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7'), /a commit as the ref of actions\/checkout/);
-plant('an older CodeQL pin on one action', (t) => t.replace(`${CODEQL}init@${PIN}`, `${CODEQL}init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370`), /one pin, 33d7b85/);
+plant('an older CodeQL pin on one action', (t) => t.replace(`${CODEQL}init@${PIN}`, `${CODEQL}init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370`), /one pin, 915412f/);
 // The second review: a secret spelled with a YAML escape in a double-quoted value.
 const BS = String.fromCharCode(92);
 plant('a secret spelled with an escape in a double-quoted step name', (t) => t.replace('      - name: Check out the code\n', `      - name: "Check out \${{ ${BS}x73ecrets.SCAN_TOKEN }}"\n`), /a double-quoted value without a backslash in the shared scan \S+: line \d+ reads - name: "Check out/);

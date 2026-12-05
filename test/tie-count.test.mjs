@@ -100,10 +100,29 @@ const layout = (name) => {
   for (const family of entry.families ?? []) Object.assign(files, familyFiles(family));
   return files;
 };
+// A family whose wrapper is Python holds Python plugs, so its plug, sibling and wrapper are Python.
+const isPython = (family) => family.wrappers[0].endsWith('.py');
+// A Python module path from one file to another, as a relative import names it.
+const pyRelative = (from, to) => {
+  const parts = path.posix.relative(path.posix.dirname(from), to.replace(/\.py$/, '')).split('/');
+  const ups = parts.filter((p) => p === '..').length;
+  return `${'.'.repeat(1 + ups)}${parts.slice(ups).join('.')}`;
+};
+const plugOf = (family) => `${family.path}${FOLDER_NAME.google}/${isPython(family) ? 'store.py' : 'plug.ts'}`;
 const familyFiles = (family, { tested = true } = {}) => {
-  const plug = `${family.path}${FOLDER_NAME.google}/plug.ts`;
-  const sibling = `${family.path}quill/plug.ts`;
+  const plug = plugOf(family);
   const [wrapper] = family.wrappers;
+  if (isPython(family)) {
+    const sibling = `${family.path}quill/store.py`;
+    const files = {
+      [plug]: "bucket = 'gs://quillon-files'\n",
+      [sibling]: "store = 'local'\n",
+      [wrapper]: `from ${pyRelative(wrapper, plug)} import bucket as cloud\nfrom ${pyRelative(wrapper, sibling)} import store as kept\n`,
+    };
+    if (tested) files[`${family.path}quill/test_store.py`] = 'from .store import store\n';
+    return files;
+  }
+  const sibling = `${family.path}quill/plug.ts`;
   const files = {
     [plug]: "export const bucket = 'gs://quillon-files';\n",
     [sibling]: "export const store = 'local';\n",
@@ -136,6 +155,16 @@ test("the same line inside that cloud's own folder passes; where the map names n
       if (cloudFolder(name, cloud)) assert.equal(status, 0, `${PASSED}: ${name}, ${cloud} inside ${folder}, exit ${status}\n${out}`);
       else assert.equal(status, 1, `${REFUSED}: ${name} names no cloud folder, yet ${folder} passed, exit ${status}\n${out}`);
     }
+  }
+});
+
+test("a tie after a comment's close on its line counts", () => {
+  const name = 'scheduler';
+  for (const line of [`/* why */ ${TIES.google} /* end */`, `/*\n * why\n */ ${TIES.google}`]) {
+    const dir = changeOf(layout(name), { 'lib/planted.mjs': `${line}\n` });
+    const { status, out } = count(dir, { name });
+    assert.equal(status, 1, `${REFUSED}: a tie behind a comment, exit ${status}\n${out}`);
+    assert.ok(said(out, 'google', 0, 1), `${REFUSED} under google: ${JSON.stringify(line)}\n${out}`);
   }
 });
 
@@ -205,15 +234,128 @@ test('every plug family: a cloud call inside the plug passes, a caller reaching 
   const families = entryOf(name).families;
   assert.equal(families.length, 12, `the map does not name the twelve plug families: ${families.length}`);
   for (const family of families) {
-    const plug = `${family.path}${FOLDER_NAME.google}/plug.ts`;
-    const inside = changeOf(layout(name), { [plug]: `export const bucket = 'gs://quillon-files';\n${TIES.google}\n` });
+    const plug = plugOf(family);
+    const python = isPython(family);
+    const inside = changeOf(layout(name), {
+      [plug]: python ? "bucket = 'gs://quillon-files'\nmachine = 'c3d-standard-8'\n" : `export const bucket = 'gs://quillon-files';\n${TIES.google}\n`,
+    });
     let r = count(inside, { name });
     assert.equal(r.status, 0, `${PASSED}: a cloud call inside ${family.path}, exit ${r.status}\n${r.out}`);
-    const around = changeOf(layout(name), { 'lib/around.ts': `import { bucket } from '${relative('lib/around.ts', plug.replace(/\.ts$/, '.js'))}';\nexport const around = bucket;\n` });
+    // A caller beside the family's own folder, in the family's own language.
+    const caller = python ? `${path.posix.dirname(path.posix.dirname(family.path))}/app.py` : 'lib/around.ts';
+    const around = changeOf(layout(name), {
+      [caller]: python
+        ? `from ${pyRelative(caller, plug)} import bucket\naround = bucket\n`
+        : `import { bucket } from '${relative(caller, plug.replace(/\.ts$/, '.js'))}';\nexport const around = bucket;\n`,
+    });
     r = count(around, { name });
     assert.equal(r.status, 1, `${REFUSED}: a caller reaching ${family.path} around its wrapper, exit ${r.status}\n${r.out}`);
     assert.ok(r.out.includes(`${plug}:1`), `${REFUSED} naming the plug's line: ${family.path}\n${r.out}`);
   }
+});
+
+// Every way a script names a module: each reaches a cloud's folder, so the folder counts in full.
+const HELPER = 'infra/clouds/gcp/scripts/helper.mjs';
+const SCRIPT_FORMS = {
+  'a dynamic import with a comment before its path': `const m = await import(/* webpackIgnore: true */ '../${HELPER}');`,
+  'a dynamic import with its path on the next line': `const m = await import(\n  '../${HELPER}'\n);`,
+  'a dynamic import with a comment line before its path': `const m = await import(\n  // loaded late\n  '../${HELPER}'\n);`,
+  'a dynamic import with a trailing comment before its path': `const m = await import( // loaded late\n  '../${HELPER}');`,
+  'a static import over several lines': `import {\n  machine,\n} from\n  '../${HELPER}';`,
+  'a static import with a comment before its path': `import { machine } from /* the helper */ '../${HELPER}';`,
+  'an export-from over several lines': `export {\n  machine,\n} from\n  /* the helper */\n  '../${HELPER}';`,
+  'a require with a comment and a line break': `const m = require(\n  /* the helper */\n  '../${HELPER}');`,
+  'a dynamic import whose path is joined at run time': `const m = await import('../infra/clouds/' + 'gcp/scripts/helper.mjs');`,
+  'a dynamic import after a quoted word "from" on its line': `const label = 'from'; const m = await import('../${HELPER}');`,
+  'a dynamic import between two comments on its line': `/* loaded late */ const m = await import('../${HELPER}'); /* see above */`,
+  "a dynamic import after a block comment's close": `/*\n * loaded late\n */ const m = await import('../${HELPER}');`,
+};
+for (const [form, line] of Object.entries(SCRIPT_FORMS)) {
+  test(`a script reaching a cloud folder through ${form} makes it count`, () => {
+    const name = 'dazzer';
+    const dir = changeOf({ ...layout(name), [HELPER]: `${TIES.google}\n` }, { 'lib/app.mjs': `${line}\nexport const app = 1;\n` });
+    const { status, out } = count(dir, { name });
+    assert.equal(status, 1, `${REFUSED}: ${form} reached ${HELPER} unseen, exit ${status}\n${out}`);
+    assert.ok(out.includes(`${HELPER}:1`), `${REFUSED} naming the helper's line: ${form}\n${out}`);
+  });
+}
+
+test('an import only a comment names does not make a cloud folder count', () => {
+  const name = 'dazzer';
+  const dir = changeOf({ ...layout(name), [HELPER]: `${TIES.google}\n` }, {
+    'lib/app.mjs': `// import { machine } from '../${HELPER}';\n/*\n * await import('../${HELPER}')\n */\nexport const app = 1;\n`,
+  });
+  const { status, out } = count(dir, { name });
+  assert.equal(status, 0, `${PASSED}: an import in a comment made the folder count, exit ${status}\n${out}`);
+});
+
+// Every way Python names a module, from beside the voice prints' family, around its wrapper.
+const PY_FAMILY = 'services/voice-prints/stores/adapters/';
+const PY_PLUG = `${PY_FAMILY}gcp/store.py`;
+const PY_FORMS = {
+  'a relative from-import of the plug': ['services/voice-prints/app.py', 'from .stores.adapters.gcp.store import bucket'],
+  'a relative from-import of the plug module': ['services/voice-prints/app.py', 'from .stores.adapters.gcp import store'],
+  'a relative from-import of the plug folder by name': ['services/voice-prints/app.py', 'from .stores.adapters import gcp'],
+  'a from-import two dots up': ['services/voice-prints/api/app.py', 'from ..stores.adapters.gcp.store import bucket'],
+  'an absolute import': ['services/voice-prints/app.py', 'import stores.adapters.gcp.store as cloud'],
+  'an absolute from-import in parentheses over lines': ['services/voice-prints/app.py', 'from stores.adapters.gcp.store import (\n    bucket,  # the store\n)'],
+  'a from-import continued with a backslash': ['services/voice-prints/app.py', 'from .stores.adapters.gcp.store \\\n    import bucket'],
+  'an import after a colon': ['services/voice-prints/app.py', 'if True: import stores.adapters.gcp.store'],
+  'an import after a semicolon': ['services/voice-prints/app.py', 'x = 1; import stores.adapters.gcp.store'],
+  'importlib.import_module over lines': ['services/voice-prints/app.py', 'import importlib\ncloud = importlib.import_module(\n    ".stores.adapters.gcp.store", __package__)'],
+  '__import__': ['services/voice-prints/app.py', "cloud = __import__('stores.adapters.gcp.store')"],
+};
+for (const [form, [caller, line]] of Object.entries(PY_FORMS)) {
+  test(`a Python caller reaching a plug through ${form} makes it count`, () => {
+    const name = 'dazzer';
+    const dir = changeOf(layout(name), { [caller]: `${line}\n` });
+    const { status, out } = count(dir, { name });
+    assert.equal(status, 1, `${REFUSED}: ${form} reached ${PY_PLUG} unseen, exit ${status}\n${out}`);
+    assert.ok(out.includes(`${PY_PLUG}:1`), `${REFUSED} naming the plug's line: ${form}\n${out}`);
+  });
+}
+
+test('a Python import only a comment names does not make a plug count', () => {
+  const name = 'dazzer';
+  const dir = changeOf(layout(name), { 'services/voice-prints/app.py': '# from .stores.adapters.gcp.store import bucket\nx = 1\n' });
+  const { status, out } = count(dir, { name });
+  assert.equal(status, 0, `${PASSED}: a Python import in a comment made the plug count, exit ${status}\n${out}`);
+});
+
+// A cloud's command run as a process's program counts; the same quoted name anywhere else does not.
+const PROGRAM_CALLS = {
+  "spawnSync('aws', …)": ['lib/who.mjs', 'aws', "const who = spawnSync('aws', ['sts', 'get-caller-identity']);", 1],
+  "spawnSync('az', …)": ['lib/who.mjs', 'azure', "const who = spawnSync('az', ['account', 'show']);", 1],
+  'execFileSync with its program on the next line': ['lib/who.mjs', 'aws', "const who = execFileSync(\n  'aws',\n  ['sts', 'get-caller-identity'],\n);", 2],
+  'spawn with a comment before its program': ['lib/who.mjs', 'azure', "const who = spawn(/* the cli */ 'az', ['account', 'show']);", 1],
+  'execFile': ['lib/who.mjs', 'aws', "execFile('aws', ['sts', 'get-caller-identity'], done);", 1],
+  'spawn with a list': ['lib/who.mjs', 'aws', "const who = Bun.spawn(['aws', 'sts', 'get-caller-identity']);", 1],
+  'execa': ['lib/who.mjs', 'azure', "const who = await execa('az', ['account', 'show']);", 1],
+  'execaSync with a path to the program': ['lib/who.mjs', 'aws', "const who = execaSync('/usr/local/bin/aws', ['sts', 'get-caller-identity']);", 1],
+  'spawnSync of the Windows az.cmd': ['lib/who.mjs', 'azure', "const who = spawnSync('az.cmd', ['account', 'show']);", 1],
+  'subprocess.run with a list': ['lib/who.py', 'aws', "who = subprocess.run(['aws', 'sts', 'get-caller-identity'])", 1],
+  'subprocess.check_output with its list over lines': ['lib/who.py', 'azure', 'who = subprocess.check_output(\n    [\n        "az",  # the cli\n        "account",\n    ]\n)', 3],
+  'subprocess.Popen with a list': ['lib/who.py', 'aws', "who = subprocess.Popen(['aws', 's3', 'ls'])", 1],
+  'subprocess.call with a list': ['lib/who.py', 'azure', "subprocess.call(['az', 'account', 'show'])", 1],
+};
+for (const [form, [file, cloud, code, line]] of Object.entries(PROGRAM_CALLS)) {
+  test(`a cloud's command run through ${form} counts for its cloud`, () => {
+    const name = 'scheduler';
+    const dir = changeOf(layout(name), { [file]: `${code}\n` });
+    const { status, out } = count(dir, { name });
+    assert.equal(status, 1, `${REFUSED}: ${form} ran ${cloud}'s command unseen, exit ${status}\n${out}`);
+    assert.ok(said(out, cloud, 0, 1) && out.includes(`${file}:${line}  `), `${REFUSED} under ${cloud}, naming ${file}:${line}: ${form}\n${out}`);
+  });
+}
+
+test('a quoted cloud command name that no process call runs does not count', () => {
+  const name = 'scheduler';
+  const dir = changeOf(layout(name), {
+    'lib/names.mjs': "export const clouds = ['aws', 'gcp', 'az'];\nexport const isAmazon = (c) => c === 'aws';\nspawnSync('node', ['aws']);\nrun('az');\n",
+    'lib/names.py': "CLOUDS = ['aws', 'az']\nsubprocess.run(['echo', 'aws'])\nsubprocess.run('az')\n",
+  });
+  const { status, out } = count(dir, { name });
+  assert.equal(status, 0, `${PASSED}: a quoted cloud name outside a process call counted, exit ${status}\n${out}`);
 });
 
 test('a plug with no tested sibling beside it counts in full', () => {

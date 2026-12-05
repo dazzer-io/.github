@@ -14,15 +14,17 @@
 // cloud; another cloud's words there count as crossed. A folder is a cloud's own only while it is a
 // real boundary: a setup folder that code outside it imports, or a plug that code outside it reaches
 // other than through its family's named wrapper, counts in full, and so does a plug with no tested
-// sibling beside it. A line a repository's named exceptions quote exactly does not count.
+// sibling beside it. Imports are read in scripts and in Python, across line breaks and the comments
+// between an import's words. A cloud's command counts where a process call runs it as its program,
+// read the same way. A line a repository's named exceptions quote exactly does not count.
 //
 // THE VERDICT. Both commits are counted with one policy, the table and map handed in, so a widened
 // table never reads as a change in the code. A count above the base's is refused, each new line named.
 //
 // WHAT IT CANNOT SEE. A word is matched as written; a cloud reached through a name built at run time
-// or a library no word names is not counted, so the count is a floor. An import is read on one line,
-// in JavaScript and TypeScript only, through import, export-from and require: a path handed to
-// anything else, split over lines, or written in another language reaches a folder unseen.
+// or a library no word names is not counted, so the count is a floor. An import is read only in
+// JavaScript, TypeScript and Python, through the forms SCRIPT_IMPORT and the PYTHON_* patterns name;
+// a path held in a variable, or handed to anything else, reaches a folder unseen.
 //
 // The line judging, comment marks, committed-file reading, plug rule and the Google and Amazon words
 // are extracted from a move-readiness scan that reads one product's code; what that scan holds of
@@ -77,9 +79,46 @@ export const COMMENT_MARKS = {
   otherwise: ['//', '#', '--', '*'],
 };
 
-/** A program whose imports are read, and the quoted path an import, export-from or require names. */
-const CODE_FILE = /\.(?:[cm]?[jt]sx?)$/i;
-const IMPORT_OF = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'`]([^"'`]+)["'`]/g;
+/** The programs whose imports are read: scripts and Python. */
+const SCRIPT = /\.(?:[cm]?[jt]sx?)$/i;
+const PYTHON = /\.pyi?$/i;
+/**
+ * What may stand between an import's or a call's words: spaces, line breaks and comments, of scripts
+ * and of Python. A line comment is taken to its line's end and a block comment to its first close, so
+ * a run of comment marks has one reading and cannot make the match slow.
+ */
+const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*(?![^\n])|#[^\n]*(?![^\n]))*`;
+/**
+ * The quoted path a script's import, dynamic import(), export-from or require names, and whether a
+ * `+` joins more to it. The path is looked at ahead, never taken, so a quoted word "from" before an
+ * import cannot swallow the import after it.
+ */
+const SCRIPT_IMPORT = new RegExp(
+  String.raw`(?:\bfrom|\bimport(?:${GAP}\()?|\brequire${GAP}\()${GAP}(?=["'\`]([^"'\`]+)["'\`](${GAP}\+)?)`,
+  'g',
+);
+/** Python's space inside a statement: a backslash carries it over a line break. */
+const PY_SPACE = String.raw`(?:[ \t\f]|\\\r?\n)`;
+/** A statement's start in Python: a line's, or after `;` or a compound statement's `:`. */
+const PY_START = String.raw`(?:^|[;:])${PY_SPACE}*`;
+/** Python's `from <module> import <names>`, the names in parentheses over lines or on one. */
+const PYTHON_FROM = new RegExp(
+  String.raw`${PY_START}from${PY_SPACE}+([.\w][.\w \t\f]*?)(?:${PY_SPACE}+|(?<=\.))import\b${PY_SPACE}*(\([^)]*\)|(?:[^\n#;\\]|\\\r?\n)*)`,
+  'gm',
+);
+/** Python's `import <module> [as <name>], …`. */
+const PYTHON_IMPORT = new RegExp(String.raw`${PY_START}import${PY_SPACE}+((?:[^\n#;\\]|\\\r?\n)*)`, 'gm');
+/** Python's imports by a quoted name: importlib.import_module and __import__. */
+const PYTHON_BY_NAME = new RegExp(String.raw`\b(?:import_module|__import__)${GAP}\(${GAP}(?=["']([^"']+)["'](${GAP}\+)?)`, 'g');
+/**
+ * A process call and the quoted program it runs: the program is the first argument of spawn,
+ * execFile, execa and their kin, and the first of a list handed to Python's subprocess calls. A
+ * quoted name anywhere else is no command.
+ */
+const PROCESS_CALL = new RegExp(
+  String.raw`\b(?:(?:spawn|spawnSync|execFile|execFileSync|execa|execaSync|execvp|execlp|create_subprocess_exec)${GAP}\(${GAP}(?:\[${GAP})?|(?:run|call|check_call|check_output|Popen)${GAP}\(${GAP}[[(]${GAP})(?=["'\`]([^"'\`\s]+)["'\`])`,
+  'g',
+);
 /** A template's placeholder: a path holding one is read by its fixed text before it. */
 const TEMPLATED = '${';
 /** A test file inside a plug, as the plug rule reads one. */
@@ -126,7 +165,9 @@ function namesRegionalHost(lowered, { service, domain }) {
 
 function compile(matcher) {
   let names;
-  if (matcher.regionalHost !== undefined) {
+  if (matcher.program !== undefined) {
+    names = (line, at) => at?.programs.get(matcher.program)?.has(at.index) ?? false;
+  } else if (matcher.regionalHost !== undefined) {
     names = (line) => namesRegionalHost(asciiLower(line), matcher.regionalHost);
   } else {
     const regex =
@@ -159,10 +200,10 @@ export function readTable(table, groups) {
   return [...byCloud].map(([cloud, parts]) => ({ cloud, parts }));
 }
 
-/** The first part of this cloud's words the line names, or null. */
-function partOf(parts, line, path) {
+/** The first part of this cloud's words the line names, or null. `at` is where the line sits. */
+function partOf(parts, line, path, at) {
   for (const { part, matchers } of parts) {
-    if (matchers.some(({ names, onlyIn }) => (onlyIn === null || onlyIn.test(path)) && names(line))) return part;
+    if (matchers.some(({ names, onlyIn }) => (onlyIn === null || onlyIn.test(path)) && names(line, at))) return part;
   }
   return null;
 }
@@ -195,15 +236,27 @@ export function commentMarksFor(path) {
 }
 
 /**
- * Is this line, already trimmed at its start, a comment under these marks? A `/*` opening the line
- * makes it one only when no code follows the comment's close on the same line.
+ * Is this line, already trimmed at its start, a comment under these marks? A line in a block comment
+ * (`*`) or opening one (`/*`) is one only while nothing but more comments follows the close on it:
+ * code after a close, as in `/* a *\/ import(…) /* b *\/`, is code.
  */
 export function isCommentLine(trimmed, marks) {
-  return marks.some((mark) =>
-    mark === '/*'
-      ? trimmed.startsWith('/*') && (!trimmed.includes('*/') || /\*\/\s*$/.test(trimmed))
-      : trimmed.startsWith(mark),
-  );
+  return marks.some((mark) => {
+    if (!trimmed.startsWith(mark)) return false;
+    if (mark !== '*' && mark !== '/*') return true;
+    let rest = trimmed;
+    if (mark === '*') {
+      const close = rest.indexOf('*/');
+      if (close === -1) return true;
+      rest = rest.slice(close + 2).trimStart();
+    }
+    while (rest.startsWith('/*')) {
+      const close = rest.indexOf('*/', 2);
+      if (close === -1) return true;
+      rest = rest.slice(close + 2).trimStart();
+    }
+    return rest === '' || (marks.includes('//') && rest.startsWith('//'));
+  });
 }
 
 /**
@@ -265,33 +318,88 @@ function testedPlugs(all, families) {
 }
 
 /**
- * The folders a line's imports reach: a relative path read from the importing file's folder, a path
- * holding a template read by its fixed text before it (reaching every folder under that text), and
- * a bare path reaching every folder whose last two segments it holds.
+ * The file's text with its whole comment lines emptied, every line kept in its place, so a pattern
+ * reading across lines still says which line it found.
  */
-function reachedBy(line, importer, folders) {
-  const reached = [];
-  for (const [, named] of line.matchAll(IMPORT_OF)) {
-    const cut = named.indexOf(TEMPLATED);
-    const fixed = cut === -1 ? named : named.slice(0, cut);
-    if (fixed.startsWith('.')) {
-      const resolved = posix.normalize(posix.join(posix.dirname(importer), fixed));
-      for (const folder of folders) {
-        const reaches =
-          cut === -1
-            ? `${resolved}/`.startsWith(folder)
-            : `${resolved}`.startsWith(folder) || folder.startsWith(resolved);
-        if (reaches) reached.push(folder);
-      }
-    } else {
-      const wrapped = `/${named}/`;
-      for (const folder of folders) {
-        const tail = folder.split('/').filter(Boolean).slice(-2).join('/');
-        if (wrapped.includes(`/${tail}/`)) reached.push(folder);
-      }
+function codeOf(path, text) {
+  const marks = commentMarksFor(path);
+  return text
+    .split(/\r?\n/)
+    .map((raw) => (isCommentLine(raw.trimStart(), marks) ? '' : raw))
+    .join('\n');
+}
+
+/** The 0-based line `at` falls on in `code`. */
+const lineAt = (code, at) => code.slice(0, at).split('\n').length - 1;
+
+/** Python's imported names, each read by its first word: `a.b as c` is a.b, `*` is none. */
+const pythonNames = (list) =>
+  list
+    .replace(/#[^\n]*/g, '')
+    .replace(/\\\r?\n|[()]/g, ' ')
+    .split(',')
+    .map((name) => name.trim().split(/\s+/)[0])
+    .filter((name) => /^[\w.]+$/.test(name));
+
+/**
+ * Where a Python module is: each leading dot past the first climbs one folder from the importing
+ * file's, and a module with none is read like a bare path.
+ */
+function pythonModule(module, importer, open = false) {
+  const dots = module.length - module.replace(/^\.+/, '').length;
+  const rest = module.slice(dots).split('.').filter(Boolean).join('/');
+  if (dots === 0) return { bare: rest };
+  let folder = posix.dirname(importer);
+  for (let up = 1; up < dots; up++) folder = posix.dirname(folder);
+  return { path: posix.join(folder, rest), open };
+}
+
+/**
+ * The places a program's imports name: a path from the repository's root (open when only its start is
+ * written: a template's fixed text before its placeholder, or a path joined to more with `+`), or a
+ * bare path.
+ */
+function importsOf(path, code) {
+  const places = [];
+  if (SCRIPT.test(path)) {
+    for (const [, named, joined] of code.matchAll(SCRIPT_IMPORT)) {
+      const cut = named.indexOf(TEMPLATED);
+      const fixed = cut === -1 ? named : named.slice(0, cut);
+      if (fixed.startsWith('.')) places.push({ path: posix.join(posix.dirname(path), fixed), open: cut !== -1 || joined !== undefined });
+      else places.push({ bare: named });
     }
+  } else if (PYTHON.test(path)) {
+    for (const [, written, list] of code.matchAll(PYTHON_FROM)) {
+      const module = written.replace(/[ \t\f]/g, '');
+      places.push(pythonModule(module, path));
+      // `from a import b` may import the module a.b itself.
+      for (const name of pythonNames(list)) places.push(pythonModule(`${module}${module.endsWith('.') ? '' : '.'}${name}`, path));
+    }
+    for (const [, list] of code.matchAll(PYTHON_IMPORT)) for (const name of pythonNames(list)) places.push(pythonModule(name, path));
+    for (const [, named, joined] of code.matchAll(PYTHON_BY_NAME)) places.push(pythonModule(named, path, joined !== undefined));
   }
-  return reached;
+  return places;
+}
+
+/**
+ * Does an import reach this folder? A path from the root does when it lies inside the folder, or,
+ * open, when either begins the other; a bare path does when it holds the folder's last two segments.
+ */
+function reaches(place, folder) {
+  if (place.bare !== undefined) return `/${place.bare}/`.includes(`/${folder.split('/').filter(Boolean).slice(-2).join('/')}/`);
+  return place.open ? place.path.startsWith(folder) || folder.startsWith(place.path) : `${place.path}/`.startsWith(folder);
+}
+
+/** Each program a process call runs in this code, by its name, with the lines it is written on. */
+function programsIn(code) {
+  const programs = new Map();
+  for (const match of code.matchAll(PROCESS_CALL)) {
+    // A path to the program, or Windows' own launcher of it, is the same program.
+    const name = match[1].split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '');
+    if (!programs.has(name)) programs.set(name, new Set());
+    programs.get(name).add(lineAt(code, match.index + match[0].length));
+  }
+  return programs;
 }
 
 // ── Reading a commit ─────────────────────────────────────────────────────────────────────────────
@@ -376,16 +484,13 @@ export function readTree({ root, at, table, entry, names, groups }) {
 
   const places = new Map(all.map((path) => [path, placeOf(path)]));
   const folders = [...new Set([...places.values()].filter(Boolean).map(({ folder }) => folder))];
+  const codes = new Map(files.map(({ path, text }) => [path, codeOf(path, text)]));
   // A folder code outside it imports, but for its family's own wrapper, is no boundary.
   const reached = new Set();
-  for (const { path, text } of files) {
-    if (!CODE_FILE.test(path)) continue;
-    const marks = commentMarksFor(path);
-    for (const raw of text.split(/\r?\n/)) {
-      const trimmed = raw.trimStart();
-      if (trimmed === '' || isCommentLine(trimmed, marks)) continue;
-      for (const folder of reachedBy(raw, path, folders)) {
-        if (path.startsWith(folder)) continue;
+  for (const [path, code] of codes) {
+    for (const place of importsOf(path, code)) {
+      for (const folder of folders) {
+        if (!reaches(place, folder) || path.startsWith(folder)) continue;
         const family = families.find((f) => folder.startsWith(f.path));
         if (family && (family.wrappers ?? []).includes(path)) continue;
         reached.add(folder);
@@ -407,6 +512,7 @@ export function readTree({ root, at, table, entry, names, groups }) {
     const apart = standsApart(place);
     const marks = commentMarksFor(path);
     const excepted = exceptions.filter((e) => e.path === path);
+    const programs = programsIn(codes.get(path));
     text.split(/\r?\n/).forEach((raw, index) => {
       const trimmed = raw.trimStart();
       if (trimmed === '' || isCommentLine(trimmed, marks)) return;
@@ -419,7 +525,7 @@ export function readTree({ root, at, table, entry, names, groups }) {
       const site = { path, line: index + 1, text: raw };
       let crossed = null;
       for (const { cloud, parts } of clouds) {
-        const part = partOf(parts, raw, path);
+        const part = partOf(parts, raw, path, { programs, index });
         if (part === null) continue;
         if (place?.cloud && cloud !== place.cloud && crossed === null) crossed = `${cloud} words (${part}) in ${place.cloud}'s folder`;
         if (!apart) lines[cloud].push({ ...site, part });

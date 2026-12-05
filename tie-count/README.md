@@ -29,11 +29,18 @@ Exit 0 is passed or skipped, 1 is refused, and 2 is not read: a reading that cou
 
 - **A line holding one cloud's words** (`table.json`) counts once for that cloud; a line naming two
   clouds counts for both. Every group of the word list is read.
+- **A cloud's command run as a process's program** counts on the line that names it: `aws` or `az`
+  quoted as the first argument of `spawn`, `spawnSync`, `execFile`, `execFileSync`, `execa`,
+  `execaSync`, `execvp`, `execlp` or `create_subprocess_exec` (or the first of a list handed to
+  one), or the first of a list or tuple handed to Python's `run`, `call`, `check_call`,
+  `check_output` or `Popen`, across line breaks and comments, by a path to it (`/usr/local/bin/aws`)
+  or its Windows launcher (`az.cmd`) too. A quoted `aws` or `az` anywhere else, a list of cloud names
+  or a comparison, is no command. `gcloud`, `gsutil` and a quoted `bq` count wherever they stand.
 - **Not read:** binaries, prose (`*.md`), `docs/`, tests (`test/`, `tests/`, `__tests__/`,
   `*.test.*`, Python's `test_*.py`, `test-utils/`), `fixtures/`, lock files (`pnpm-lock.yaml`,
   `package-lock.json`, `yarn.lock`, `.terraform.lock.hcl`) and every `*.ledger` file.
-- **Comments** do not count, read by each kind of file's own marks: `//`, `*` or a `/*` with nothing
-  after its close in scripts and JSON, `--` in SQL, `#` in YAML, shell, OpenTofu, Python, env files
+- **Comments** do not count, read by each kind of file's own marks: `//`, and a line in a block
+  comment (`*`) or opening one (`/*`) with only more comments after its close, in scripts and JSON, `--` in SQL, `#` in YAML, shell, OpenTofu, Python, env files
   and Dockerfiles.
 - **Not ties:** Google's general API host (`www.googleapis.com`, which Calendar and the other
   Workspace APIs share), Amazon's `AWS_*` setting names and Amazon's region names, which local
@@ -53,6 +60,11 @@ purpose. A line there does not count for any cloud; another cloud's words there 
   only while a sibling plug beside it holds a test file, and only while nothing outside it but the
   family's wrappers imports it: a caller reaching the plug around its wrapper makes the whole plug
   count.
+- **Imports are read** in JavaScript and TypeScript (`import … from`, `import '…'`, `import(…)`,
+  `export … from`, `require(…)`) and in Python (`from … import …`, relative dots included, `import …`,
+  `importlib.import_module(…)`, `__import__(…)`), across line breaks, a backslash's continuation and
+  the comments between an import's words. A whole comment line is not read, so an import written
+  only in a comment reaches nothing. A Python `from a import b` reaches both `a` and `a.b`.
 - **Named exceptions** are lines a guard keeps on purpose, a list of words it looks for in order to
   refuse them. Each is quoted whole; a line reading exactly so does not count, and any edit to it,
   a word added included, makes it count again. An exception the commit no longer holds is noted.
@@ -136,7 +148,13 @@ database's address and its migration rules) stay in the product's repository.
 ## What it cannot see
 
 A word is matched as written: a cloud reached through a name built at run time, or through a library
-no word names, is not counted, so the count is a floor. An import is read on one line, in JavaScript
-and TypeScript, through `import`, `export … from` and `require`: a path handed to anything else,
-split over lines, or written in another language reaches a folder unseen. A bare package path is
-read by the folder's last two segments, so it reaches every folder ending alike.
+no word names, is not counted, so the count is a floor. An import is read in JavaScript, TypeScript
+and Python only, through the forms above: a path held in a variable, handed to anything else (a
+loader of its own, `require.resolve`, Python's `runpy` or `importlib.util`), or written in another
+language reaches a folder unseen. A relative path joined at run time is read by its fixed start, so
+it reaches every folder that start could lead to; a bare one is read as written. A bare package path,
+and a Python module named without dots, is read by the folder's last two segments, so it reaches
+every folder ending alike. A cloud's command run with its program in a variable, through a shell
+string the command word patterns do not name, or through a process call not listed above (Python's
+`os.spawnlp`, `os.system` with a name built at run time, a call taking the program as a keyword) is
+not counted.

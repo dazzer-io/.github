@@ -1,5 +1,5 @@
 {
-  "about": "The words that tie a line to one cloud, in named groups. count.mjs reads every group; a reader may select groups by name (selections), so one list serves every reading and a selection holds group names, never words. A matcher is a token (found as written, in any case unless caseSensitive), a pattern (a regular expression source with its flags) or a regionalHost (a service at its own address or a regional one); onlyIn keeps it to the files its pattern matches; keptWithSignin is read by a reading that keeps sign-in apart and passed over by count.mjs.",
+  "about": "The words that tie a line to one cloud, in named groups. count.mjs reads every group; a reader may select groups by name (selections), so one list serves every reading and a selection holds group names, never words. A matcher is a token (found as written, in any case unless caseSensitive), a pattern (a regular expression source with its flags), a program (a command, counted on the line where a process call names it, quoted, as the program it runs; a quoted name anywhere else is no command) or a regionalHost (a service at its own address or a regional one); onlyIn keeps it to the files its pattern matches; keptWithSignin is read by a reading that keeps sign-in apart and passed over by count.mjs.",
   "clouds": [
     "google",
     "aws",
@@ -394,6 +394,10 @@
               "pattern": "(?<![\\w.$/-])aws[ \\t]+(?:sts|s3|s3api|ecr|ecr-public|eks|ec2|iam|secretsmanager|ssm|ce|budgets|cloudformation|lambda|logs|configure|sso|route53|rds|dynamodb|sqs|sns|kms|elbv2|autoscaling|organizations|cloudwatch|ecs)(?![\\w-])",
               "flags": "",
               "what": "the aws command, as a command word before one of its services"
+            },
+            {
+              "program": "aws",
+              "what": "the aws command, quoted as the program a process call runs (spawn, execFile, execa and their kin, or the first of a list handed to Python's subprocess calls)"
             }
           ]
         }
@@ -431,6 +435,10 @@
               "pattern": "(?<![\\w.$/-])az[ \\t]+(?:login|logout|account|group|aks|acr|storage|keyvault|vm|vmss|network|ad|role|identity|deployment|resource|webapp|functionapp|monitor|sql|cosmosdb|extension|containerapp)(?![\\w-])",
               "flags": "",
               "what": "the az command, as a command word before one of its groups"
+            },
+            {
+              "program": "az",
+              "what": "the az command, quoted as the program a process call runs (spawn, execFile, execa and their kin, or the first of a list handed to Python's subprocess calls)"
             }
           ]
         }

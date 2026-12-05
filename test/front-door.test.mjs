@@ -217,7 +217,10 @@ test('a private repository is found in prose through the one-way list alone', ()
 // renders the README outside this repository's folders.
 const RAW = 'https://raw.githubusercontent.com/dazzer-io/.github/main/';
 const BRAND_SVG = ['brand/logo-light.svg', 'brand/logo-dark.svg', 'brand/mark.svg', 'brand/team-memory-light.svg', 'brand/team-memory-dark.svg'];
-const LINE = 'Say it in Claude. Find it in GPT.';
+const LINE = 'What your team decides, tracked for you, in every AI you use.';
+const CAPTION = 'Decided Monday in Claude. Known Thursday in ChatGPT.';
+// The website's former headline, retired from the public front page.
+const OLD_LINE = 'Say it in ' + 'Claude. Find it in GPT.';
 const FRONT_FAULT = 'the profile page lacks the logo, the line or the picture, or a community file lacks its mailbox';
 
 test('the front page holds the brand files, a profile that opens with the logo, the line and the signature picture, and the community files name their mailboxes', () => {
@@ -226,6 +229,8 @@ test('the front page holds the brand files, a profile that opens with the logo, 
   for (const f of BRAND_SVG) {
     const t = text(f);
     if (t === null) continue;
+    if (t.includes(OLD_LINE)) misses.push(`Could not find ${f} free of the retired line ${OLD_LINE}`);
+    if (/^brand\/team-memory/.test(f) && !t.includes(CAPTION)) misses.push(`Could not find ${f} captioned ${CAPTION}`);
     if (!/^(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[\d.\s-]+"/.test(t.trim()) || !/<\/svg>\s*$/.test(t)) misses.push(`Could not find ${f} as an SVG with a viewBox`);
     // GitHub shows an SVG as an image: it loads no font and no outside file, so the logo's word is drawn.
     if (/^brand\/(?:logo|mark)/.test(f)) {
@@ -242,6 +247,7 @@ test('the front page holds the brand files, a profile that opens with the logo, 
   const profile = text('profile/README.md');
   if (profile === null) misses.push('Could not find profile/README.md');
   else {
+    if (profile.includes(OLD_LINE)) misses.push(`Could not find profile/README.md free of the retired line ${OLD_LINE}`);
     const lines = profile.trimEnd().split('\n').length;
     if (lines > 22) misses.push(`Could not find profile/README.md at most 22 lines long: it has ${lines}`);
     const first = profile.indexOf('<picture>');

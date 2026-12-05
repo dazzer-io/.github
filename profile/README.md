@@ -4,11 +4,11 @@
   <img src="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/logo-light.svg" alt="Dazzer" height="48">
 </picture>
 
-**Say it in Claude. Find it in GPT.**
+**What your team decides, tracked for you, in every AI you use.**
 
 </div>
 
-Dazzer is your team's memory. What one person decides in one AI tool, every teammate's AI knows the next time it matters, so nobody changes how they work.
+Dazzer learns your logic. Every decision, person and action item from your meetings, chats and AI tools lands in one place, and the next time it matters, every teammate's AI already knows. The next project doesn't start from zero.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/team-memory-dark.svg">

@@ -228,8 +228,11 @@ test('a private repository is found in prose through the one-way list alone', ()
 // renders the README outside this repository's folders.
 const RAW = 'https://raw.githubusercontent.com/dazzer-io/.github/main/';
 const BRAND_SVG = ['brand/logo-light.svg', 'brand/logo-dark.svg', 'brand/mark.svg', 'brand/team-memory-light.svg', 'brand/team-memory-dark.svg'];
-const LINE = 'What your team decides, tracked for you, in every AI you use.';
-const CAPTION = 'Decided Monday in Claude. Known Thursday in ChatGPT.';
+const LINE = "Your team's decisions, in the AI tools you already use.";
+const SENTENCE = "Your team settles something in one AI chat, and the next chat never hears about it. Dazzer keeps what you decide, with who said it and when, and your AI checks it before it answers, in Claude, Codex, Cursor or GitHub Copilot.";
+const CAPTION = "Maya decided it in Claude on Monday. On Thursday, Sam's AI in Cursor already knew.";
+// The plugin does not run in the ChatGPT app, so the front page never shows it there.
+const NOT_SHOWN = 'ChatGPT';
 // The website's former headline, retired from the public front page.
 const OLD_LINE = 'Say it in ' + 'Claude. Find it in GPT.';
 const REFUSED_IN_SVG = [
@@ -245,6 +248,7 @@ test('the front page holds the brand files, a profile that opens with the logo, 
     const t = text(f);
     if (t === null) continue;
     if (t.includes(OLD_LINE)) misses.push(`Could not find ${f} free of the retired line ${OLD_LINE}`);
+    if (t.includes(NOT_SHOWN)) misses.push(`Could not find ${f} free of ${NOT_SHOWN}`);
     if (/^brand\/team-memory/.test(f) && !t.includes(CAPTION)) misses.push(`Could not find ${f} captioned ${CAPTION}`);
     if (!/^(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\bxmlns="http:\/\/www\.w3\.org\/2000\/svg"[^>]*\bviewBox="[\d.\s-]+"/.test(t.trim()) || !/<\/svg>\s*$/.test(t)) misses.push(`Could not find ${f} as an SVG with a viewBox`);
     // GitHub shows an SVG as an image: it loads no font and no outside file, so the logo's word is drawn.
@@ -265,6 +269,7 @@ test('the front page holds the brand files, a profile that opens with the logo, 
   if (profile === null) misses.push('Could not find profile/README.md');
   else {
     if (profile.includes(OLD_LINE)) misses.push(`Could not find profile/README.md free of the retired line ${OLD_LINE}`);
+    if (profile.includes(NOT_SHOWN)) misses.push(`Could not find profile/README.md free of ${NOT_SHOWN}`);
     const lines = profile.trimEnd().split('\n').length;
     if (lines > 22) misses.push(`Could not find profile/README.md at most 22 lines long: it has ${lines}`);
     const first = profile.indexOf('<picture>');
@@ -272,7 +277,7 @@ test('the front page holds the brand files, a profile that opens with the logo, 
     if (first < 0 || !/^(?:<(?:div|p) align="center">)?$/.test(profile.slice(0, first).trim())) misses.push('Could not find profile/README.md opening with a <picture>');
     for (const w of [
       `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/logo-dark.svg">`, `<img src="${RAW}brand/logo-light.svg" alt="Dazzer"`,
-      `**${LINE}**`,
+      `**${LINE}**`, SENTENCE,
       `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/team-memory-dark.svg">`, `<img src="${RAW}brand/team-memory-light.svg" alt="`,
       'support@dazzer.io', 'https://github.com/dazzer-io/.github/blob/main/SECURITY.md', 'MIT',
     ]) if (!profile.includes(w)) misses.push(`Could not find profile/README.md saying ${w}`);

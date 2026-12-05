@@ -17,6 +17,10 @@
 # (fetch-depth: 0); the check fetches the pull request refs itself, reading the public remote
 # with no credential kept.
 #
+# Before the tests it reads this repository against the public repository checklist (./checklist,
+# the change's own copy), so a required checklist item that fails refuses the change, and the log
+# prints "checklist: N of M".
+#
 # Before the tests it also lints every workflow with actionlint (scripts/actionlint.mjs), which
 # downloads a pinned release and refuses one whose SHA-256 is not the one written in the script.
 name: Decide tests
@@ -51,6 +55,9 @@ jobs:
 
       - name: Install the pinned YAML reader
         run: npm ci --ignore-scripts
+
+      - name: Read this repository against the public repository checklist
+        uses: ./checklist
 
       - name: Lint every workflow with the pinned actionlint
         run: node scripts/actionlint.mjs

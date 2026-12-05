@@ -15,8 +15,8 @@ To file an issue:
 3. Keep to one problem or idea per issue, and leave out personal data and credentials.
 
 Security problems are never filed as issues: please follow our
-[security policy](https://github.com/dazzer-io/.github/blob/main/SECURITY.md) and report them privately. For general questions about Dazzer,
-visit [dazzer.io](https://dazzer.io).
+[security policy](https://github.com/dazzer-io/.github/blob/main/SECURITY.md) and report them privately. For questions or help with Dazzer,
+write to support@dazzer.io or visit [dazzer.io](https://dazzer.io).
 
 ## Pull requests
 

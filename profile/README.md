@@ -1,23 +1,20 @@
-# Dazzer
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/logo-dark.svg">
+  <img src="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/logo-light.svg" alt="Dazzer" height="48">
+</picture>
 
-Get a clear view of your business. Dazzer turns work into reusable learnings, inside the systems
-you already use.
+**Your team's decisions, in the AI tools you already use.**
 
-## The plugin
+</div>
 
-[dazzer-plugin](https://github.com/dazzer-io/dazzer-plugin) brings Dazzer into the AI tools you
-already work in, such as Claude, Codex and GitHub Copilot. It makes your AI check what you
-already know before it answers, and save decisions and facts as they come up, instead of losing
-them when the conversation ends. Its README shows how to install it in each tool.
+Your team settles something in one AI chat, and the next chat never hears about it. Dazzer keeps what you decide, with who said it and when, and your AI checks it before it answers, in Claude, Codex, Cursor or GitHub Copilot.
 
-## Learn more
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/team-memory-dark.svg">
+  <img src="https://raw.githubusercontent.com/dazzer-io/.github/main/brand/team-memory-light.svg" alt="On Monday in Claude, Maya says every new vendor gets a check before approval, and it is saved to the team's Dazzer. On Thursday in Cursor, Sam asks whether to approve Acme Supplies and hears: not yet, on Monday Maya said every new vendor gets a check before approval.">
+</picture>
 
-- Website: [dazzer.io](https://dazzer.io)
-- Security: report a vulnerability privately, as our
-  [security policy](https://github.com/dazzer-io/.github/blob/main/SECURITY.md) explains.
+[Add Dazzer to your AI tool](https://github.com/dazzer-io/dazzer-plugin) · [Request access at dazzer.io](https://dazzer.io) · support@dazzer.io · [Security policy](https://github.com/dazzer-io/.github/blob/main/SECURITY.md)
 
-## Trademarks
-
-Our code is released under the MIT License. The Dazzer name and logo are trademarks of Dazzer.
-You are welcome to use them to refer to the project, but not in a way that suggests Dazzer
-endorses you, your product or your work.
+<sub>Our code is released under the MIT License. The Dazzer name and logo are trademarks of Dazzer; use them to refer to the project, never to suggest Dazzer endorses you or your work.</sub>

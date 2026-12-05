@@ -1,0 +1,35 @@
+# Checklist: reads the caller's checkout against the public repository checklist (items.json
+# beside this file) and prints one line per item and "checklist: N of M". An item that is on for
+# the repository's kind and fails turns the step red, naming it. Items read from GitHub settings,
+# the website or a listing, and items a person judges, are named and read elsewhere. The step
+# reads code alone: the calling job grants contents: read and checks the repository out first;
+# the action adds no grant and reads no secret. It installs its one package, the YAML reader,
+# pinned in this repository's package-lock.json, with no install script run.
+name: Checklist
+description: Reads a repository against the public repository checklist and fails on a required item that fails.
+inputs:
+  path:
+    description: The checkout to read. Empty reads the workspace.
+    required: false
+    default: ''
+  kind:
+    description: The kind of repository, org-home or plugin, comma separated. Empty reads it from the checkout.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+
+    - name: Read the checkout against the checklist
+      shell: bash
+      env:
+        CHECKLIST_ACTION: ${{ github.action_path }}
+        CHECKLIST_PATH: ${{ inputs.path }}
+        CHECKLIST_KIND: ${{ inputs.kind }}
+      run: |
+        [ -d "$CHECKLIST_ACTION/../node_modules/yaml" ] || (cd "$CHECKLIST_ACTION/.." && npm ci --ignore-scripts --no-audit --no-fund)
+        node "$CHECKLIST_ACTION/run.mjs" --root "${CHECKLIST_PATH:-$GITHUB_WORKSPACE}" --kind "$CHECKLIST_KIND"

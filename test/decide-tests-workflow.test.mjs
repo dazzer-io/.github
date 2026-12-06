@@ -169,7 +169,7 @@ test('the internal-names read finds a phrase split across two comment lines, a p
   }));
   assert.equal(r.status, 1, `${NO_KEY}: a planted name was not refused: ${r.out}`);
   for (let i = 0; i < forms.length; i += 1) assert.match(r.out, new RegExp(`notes-${i}\\.md: a machinery phrase \\(hash [0-9a-f]{64}\\)`), `${NO_KEY}: the planted form "${forms[i]}" was not found: ${r.out}`);
-  const hashes = (f) => [...r.out.matchAll(new RegExp(`${f.replace(/[./]/g, '\\$&')}: an internal name in its comments \\(hash ([0-9a-f]+)\\)`, 'g'))].map((m) => m[1]);
+  const hashes = (f) => [...r.out.matchAll(new RegExp(`${f.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: an internal name in its comments \\(hash ([0-9a-f]+)\\)`, 'g'))].map((m) => m[1]);
   const list = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
   const workflow = hashes('.github/workflows/decide-tests.yml');
   assert.ok(workflow.some((h) => list.machinery.includes(h)), `${NO_KEY}: a phrase split across two comment lines was not found: ${r.out}`);

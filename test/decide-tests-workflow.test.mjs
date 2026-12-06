@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
-import { createHash } from 'node:crypto';
 
 const REQUIRED_CHECK = 'decide-tests'; // the repository ruleset's required_status_checks
 const file = fileURLToPath(new URL('../.github/workflows/decide-tests.yml', import.meta.url));
@@ -38,14 +38,15 @@ test('it runs on pull requests and the merge queue', () => {
   assert.ok(on.includes('merge_group'), `${MISSING} in the merge queue`);
 });
 
-test('it holds a read-only token, keeps no credentials and names one secret, the leak check\'s key', () => {
+test('it holds a read-only token, keeps no credentials and names one secret, the leak check\'s key, twice', () => {
   const t = read();
   assert.deepEqual(parse(t).permissions, {}, 'the workflow\'s top grants a token');
   for (const j of jobs(parse(t))) assert.deepEqual(j.permissions, { contents: 'read' }, `the job ${j.check} grants other than contents: read`);
   const checkouts = jobs(parse(t)).flatMap((j) => j.steps ?? []).filter((s) => s.uses?.startsWith('actions/checkout@'));
   assert.ok(checkouts.length && checkouts.every((s) => s.with?.['persist-credentials'] === false), 'the checkout keeps its credentials');
   const secrets = [...t.matchAll(/secrets\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
-  assert.deepEqual(secrets, ['secrets.LEAK_CHECK_KEY'], `the workflow reads a secret other than the leak check's key, once: ${JSON.stringify(secrets)}`);
+  // Once for the leak check step and once for the internal-names step, and nowhere else.
+  assert.deepEqual(secrets, ['secrets.LEAK_CHECK_KEY', 'secrets.LEAK_CHECK_KEY'], `the workflow reads a secret other than the leak check's key, or names it other than twice: ${JSON.stringify(secrets)}`);
 });
 
 test('every action is pinned by commit and the tests run as test/*.test.mjs', () => {
@@ -95,84 +96,113 @@ test('the decide-tests check lints every workflow with actionlint before the tes
   assert.ok(steps[lint].if === undefined && steps[lint]['continue-on-error'] === undefined, `${NO_LINT} as a refusal: the step carries ${JSON.stringify({ if: steps[lint].if, 'continue-on-error': steps[lint]['continue-on-error'] })}`);
 });
 
-// The workflow and its lint script are public: their comments explain the check to a reader, and
-// name none of the organisation's internal machinery. The internal names are held as one-way hashes
-// (SHA-256 of the phrase), so this list does not publish what it keeps out: six internal phrases
-// (MACHINERY), two workflow file names, and three setting prefixes. Anyone can confirm a word they
-// already guess; none is written here. The two workflow file names and the setting prefixes are also
-// this repository's own shared workflows and the settings their callers set, so only the comments of
-// the workflow and the lint script are read for them; every tracked file is read for MACHINERY.
-const NOT_REFUSED = 'a new leak finding was not refused';
-const MACHINERY = new Set(["redacted", "redacted", "redacted", "redacted", "redacted", "redacted"]);
-const WORKFLOW_FILES = ["redacted", "redacted"];
-const PHRASES = new Set([...MACHINERY, ...WORKFLOW_FILES]);
-const PREFIXES = new Set(["redacted", "redacted", "redacted"]);
+// The workflow and its lint script are public: their comments explain the check to a reader and
+// name none of the organisation's internal machinery, and no tracked file names it in plain text.
+// scripts/internal-names.mjs reads for those names, held in scripts/internal-names.json keyed as the
+// leak check's names are, under the organisation secret LEAK_CHECK_KEY, so nobody without the key
+// can confirm a guessed phrase from the list. The decide-tests check runs it before the tests,
+// handed the key; here it runs on an invented list under an invented key, over invented files.
+const NO_KEY = 'the internal phrase list can be checked without the key';
+const NAMES = 'decide-tests does not read for internal names with scripts/internal-names.mjs';
+const SCRIPT = fileURLToPath(new URL('../scripts/internal-names.mjs', import.meta.url));
+const FIXTURE = fileURLToPath(new URL('./fixtures/internal-names/names.json', import.meta.url));
+// The invented key the fixture list was made under; no real key is ever written here.
+const KEY = 'invented-phrase-key-not-a-real-secret';
 
-// Words as a phrase is held: lower-case, split at anything that is not a letter or digit (so a
-// hyphen, underscore or dot separates words), each with a trailing plural s removed.
-const wordsOf = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w));
-// The unkeyed SHA-256 these phrase lists were made with (the leak check's own list is keyed).
-const oneWay = (s) => createHash('sha256').update(s).digest('hex');
-// The one-way hash of a phrase as PHRASES holds it.
-const internalHash = (phrase) => oneWay(wordsOf(phrase).join(' '));
+test('the decide-tests check reads for internal names before the tests, handed the key', () => {
+  const job = jobs(parse(read())).find((j) => j.check === REQUIRED_CHECK);
+  assert.ok(job, MISSING);
+  const steps = job.steps ?? [];
+  const names = steps.findIndex((s) => s.run?.trim() === 'node scripts/internal-names.mjs');
+  const leak = steps.findIndex((s) => s.uses === './leak-check');
+  const node = steps.findIndex((s) => s.uses?.startsWith('actions/setup-node@'));
+  const tests = steps.findIndex((s) => s.run?.trim() === 'node --test test/*.test.mjs');
+  assert.ok(names !== -1, `${NAMES}: no step runs node scripts/internal-names.mjs; the steps run ${JSON.stringify(steps.map((s) => s.uses ?? s.run))}`);
+  assert.ok(leak !== -1 && leak < names && node < names, `${NAMES} after the leak check and Node: the leak check is step ${leak + 1}, Node step ${node + 1}, the read step ${names + 1}`);
+  assert.ok(tests !== -1 && names < tests, `${NAMES} before the tests: it is step ${names + 1}, the tests step ${tests + 1}`);
+  assert.ok(steps[names].if === undefined && steps[names]['continue-on-error'] === undefined, `${NAMES} as a refusal: the step carries ${JSON.stringify({ if: steps[names].if, 'continue-on-error': steps[names]['continue-on-error'] })}`);
+  assert.equal(steps[names].env?.LEAK_CHECK_KEY, '${{ secrets.LEAK_CHECK_KEY }}', `${NO_KEY}: the internal-names step is not handed secrets.LEAK_CHECK_KEY, its env reads ${JSON.stringify(steps[names].env ?? {})}`);
+});
 
-// Every internal name in text, as its one-way hash: each run of one to three words (PHRASES), and
-// each word's part up to and including each underscore (PREFIXES).
-const internalIn = (text, phrases = PHRASES, prefixes = PREFIXES) => {
-  const found = new Set();
-  const words = wordsOf(text);
-  words.forEach((_, i) => {
-    for (let n = 1; n <= 3 && i + n <= words.length; n += 1) { const h = oneWay(words.slice(i, i + n).join(' ')); if (phrases.has(h)) found.add(h); }
-  });
-  for (const w of text.toLowerCase().split(/[^a-z0-9_]+/)) {
-    for (let at = w.indexOf('_'); at !== -1; at = w.indexOf('_', at + 1)) { const h = oneWay(w.slice(0, at + 1)); if (prefixes.has(h)) found.add(h); }
+// A folder git tracks, holding the two files whose comments are read and any other files given.
+function repo(files) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'internal-names-'));
+  const all = { '.github/workflows/decide-tests.yml': '# Runs the tests.\nname: t\n', 'scripts/actionlint.mjs': '// Lints the workflows.\n', ...files };
+  for (const [f, t] of Object.entries(all)) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), t);
   }
-  return [...found];
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  spawnSync('git', ['add', '.'], { cwd: root });
+  return root;
+}
+const run = (root, { list = FIXTURE, key = KEY } = {}) => {
+  assert.ok(fs.existsSync(SCRIPT), `${NO_KEY}: scripts/internal-names.mjs is absent`);
+  const env = { ...process.env, LEAK_CHECK_KEY: key };
+  const r = spawnSync(process.execPath, [SCRIPT, '--list', list, '--root', root], { encoding: 'utf8', env });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
 };
-// The comment text alone, its lines joined, so a phrase broken across two lines is still read.
-const commentsOf = (text, mark) => text.split('\n').filter((l) => mark.test(l)).map((l) => l.replace(mark, '')).join(' ');
+// A copy of the fixture list, changed by `change`.
+const listWith = (change) => {
+  const list = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  change(list);
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'internal-names-list-')), 'names.json');
+  fs.writeFileSync(file, JSON.stringify(list));
+  return file;
+};
 
-test('the workflow\'s comments describe no internal machinery', () => {
-  const comments = commentsOf(read(), /^\s*#\s?/);
-  assert.ok(comments.trim().length > 0, 'the workflow carries no comment to read');
-  const found = internalIn(comments);
-  assert.deepEqual(found, [], `${NOT_REFUSED}: the workflow's comments name internal machinery (one-way hashes ${found.join(', ')})`);
+test('the internal-names read passes ordinary words, and a prefix or workflow name outside the comments', () => {
+  const r = run(repo({
+    'notes.md': 'a quiet lamp and zedx, a quietly lit lantern, brass and a kettle\n',
+    '.github/workflows/decide-tests.yml': '# Runs the tests.\nname: t\nenv:\n  ZED_RUNNER_2: lantern-sync.yml\n',
+  }));
+  assert.equal(r.status, 0, `${NO_KEY}: an ordinary repository was refused: ${r.out}`);
+  assert.match(r.out, /no internal name found/, `the read did not say what it read: ${r.out}`);
 });
 
-test('the lint script\'s comments describe no internal machinery', () => {
-  const script = fileURLToPath(new URL('../scripts/actionlint.mjs', import.meta.url));
-  assert.ok(fs.existsSync(script), 'scripts/actionlint.mjs is absent');
-  const comments = commentsOf(fs.readFileSync(script, 'utf8'), /^\s*\/\/\s?/);
-  assert.ok(comments.trim().length > 0, 'scripts/actionlint.mjs carries no comment to read');
-  const found = internalIn(comments);
-  assert.deepEqual(found, [], `${NOT_REFUSED}: scripts/actionlint.mjs's comments name internal machinery (one-way hashes ${found.join(', ')})`);
+test('the internal-names read finds a phrase split across two comment lines, a plural, hyphenated or underscored form, a workflow name and a setting prefix, naming each by file and hash', () => {
+  const forms = ['two quiet lanterns', 'a quiet-lantern', 'QUIET_LANTERN', 'the quiet-lanterns', 'Brass Kettles'];
+  const r = run(repo({
+    ...Object.fromEntries(forms.map((t, i) => [`notes-${i}.md`, `${t}\n`])),
+    '.github/workflows/decide-tests.yml': '# Reads a quiet\n# lantern here, and see lantern-sync.yml.\nname: t\n',
+    'scripts/actionlint.mjs': '// reads ZED_RUNNER_2 and no bare ZED_ setting\n',
+  }));
+  assert.equal(r.status, 1, `${NO_KEY}: a planted name was not refused: ${r.out}`);
+  for (let i = 0; i < forms.length; i += 1) assert.match(r.out, new RegExp(`notes-${i}\\.md: a machinery phrase \\(hash [0-9a-f]{64}\\)`), `${NO_KEY}: the planted form "${forms[i]}" was not found: ${r.out}`);
+  const hashes = (f) => [...r.out.matchAll(new RegExp(`${f.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: an internal name in its comments \\(hash ([0-9a-f]+)\\)`, 'g'))].map((m) => m[1]);
+  const list = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  const workflow = hashes('.github/workflows/decide-tests.yml');
+  assert.ok(workflow.some((h) => list.machinery.includes(h)), `${NO_KEY}: a phrase split across two comment lines was not found: ${r.out}`);
+  assert.ok(workflow.some((h) => list.workflowFiles.includes(h)), `${NO_KEY}: a workflow file name in a comment was not found: ${r.out}`);
+  assert.deepEqual(hashes('scripts/actionlint.mjs'), list.prefixes, `${NO_KEY}: a setting prefix in a comment was not found: ${r.out}`);
+  assert.doesNotMatch(r.out, /quiet|lantern|kettle|zed_/i, `the read repeated a phrase it found: ${r.out}`);
 });
 
-test('no file the repository tracks names internal machinery in plain text', () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const listed = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
-  assert.equal(listed.status, 0, `git could not list the tracked files: ${listed.stderr}`);
-  const files = listed.stdout.split('\0').filter(Boolean);
-  assert.ok(files.length > 0, 'git lists no tracked file to read');
-  const named = files.filter((f) => fs.existsSync(path.join(root, f)) && internalIn(fs.readFileSync(path.join(root, f), 'utf8'), MACHINERY, new Set()).length);
-  assert.deepEqual(named, [], `${NOT_REFUSED}: tracked files name internal machinery in plain text: ${named.join(', ')}`);
-});
-
-test('the internal-names check finds a planted phrase split across lines, and a setting prefix', () => {
-  // Invented words, hashed the same way: the check's own reading, seen finding what it must.
-  const phrases = new Set([internalHash('quiet lantern')]);
-  const prefixes = new Set([oneWay('zed_')]);
-  assert.equal(internalIn('a quiet\n# lantern here', phrases, prefixes).length, 1, 'a phrase broken across two lines was not found');
-  assert.equal(internalIn('reads ZED_RUNNER_2', phrases, prefixes).length, 1, 'a setting prefix was not found');
-  assert.equal(internalIn('reads no ZED_ setting', phrases, prefixes).length, 1, 'a bare setting prefix was not found');
-  assert.equal(internalIn('a quiet lamp and zedx', phrases, prefixes).length, 0, 'an ordinary phrase was found');
-});
-
-test('the internal-names check finds a plural, hyphenated or underscored form of a hashed phrase', () => {
-  // Invented phrases, hashed as the check holds its own: lower-case, words joined by one space.
-  const planted = new Set([internalHash('quiet lantern'), internalHash('brass kettle')]);
-  for (const text of ['two quiet lanterns', 'a quiet-lantern', 'QUIET_LANTERN', 'the quiet-lanterns', 'Brass Kettles']) {
-    assert.equal(internalIn(text, planted, new Set()).length, 1, `${NOT_REFUSED}: the planted phrase was not found in "${text}"`);
+test('the internal-names read refuses an unkeyed list, an empty key and a wrong key', () => {
+  const root = repo({ 'notes.md': 'nothing here\n' });
+  for (const [what, list, want] of [
+    ['a list with no keyCheck', listWith((l) => { delete l.keyCheck; }), /keyCheck/],
+    ['a list carrying a salt', listWith((l) => { l.salt = 'pepper'; }), /salt/],
+    ['a list carrying another field', listWith((l) => { l.people = []; }), /field "people"/],
+    ['an entry that is not a hash', listWith((l) => { l.machinery[0] = 'quiet lantern'; }), /machinery\[0\] is not a 64-character hex hash/],
+    ['an empty list', listWith((l) => { l.prefixes = []; }), /prefixes is not a list holding a hash/],
+  ]) {
+    const r = run(root, { list });
+    assert.equal(r.status, 1, `${NO_KEY}: ${what} was read: ${r.out}`);
+    assert.match(r.out, want, `${NO_KEY}: ${what} was refused without saying why: ${r.out}`);
   }
-  assert.equal(internalIn('a quietly lit lantern', planted, new Set()).length, 0, 'an ordinary phrase was found');
+  const empty = run(root, { key: '' });
+  assert.ok(empty.status === 1 && /no key/.test(empty.out), `${NO_KEY}: the list was read with an empty key: ${empty.out}`);
+  const wrong = run(root, { key: 'a-guessed-key-that-is-not-the-key' });
+  assert.ok(wrong.status === 1 && /the key does not match the list/.test(wrong.out), `${NO_KEY}: the list was read under a wrong key: ${wrong.out}`);
+  assert.ok(!`${empty.out}${wrong.out}`.includes(KEY), 'the read printed its key');
+});
+
+// An unkeyed hash written in the test or the script would let anyone confirm a guessed phrase by
+// hashing it; the keyed list lives in scripts/internal-names.json alone.
+test('neither this test nor the script holds a hash of an internal phrase', () => {
+  for (const f of [fileURLToPath(import.meta.url), SCRIPT]) {
+    const t = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+    assert.doesNotMatch(t, /[0-9a-fA-F]{64}/, `${NO_KEY}: ${path.basename(f)} holds a 64-character hex run`);
+  }
 });

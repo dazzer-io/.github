@@ -261,8 +261,11 @@ test('the front page holds the brand files, a profile that opens with the logo, 
 });
 
 // The code is MIT; the name, logo and brand pictures are not. The licence names the company, and both
-// READMEs carve the brand out of it, so nobody reads the pictures as free to reuse.
-test('the licence names Dazzer Ltd., and the READMEs keep the name, logo and brand pictures out of MIT', () => {
+// READMEs carve the brand out of it, so nobody reads the pictures as free to reuse. A picture copied
+// out of brand/ leaves brand/README.md behind, so each SVG carries the note itself, as a comment on
+// the line after its opening <svg> tag (brand/share.png, a PNG, is covered by brand/README.md alone).
+const TRADEMARK = '<!-- The Dazzer name, logo and brand pictures are trademarks of Dazzer Ltd. and are not licensed under MIT; see brand/README.md. -->';
+test('the licence names Dazzer Ltd., the READMEs keep the name, logo and brand pictures out of MIT, and each brand SVG carries the trademark note', () => {
   const misses = [];
   const licence = text('LICENSE') ?? '';
   if (!licence.includes('Copyright (c) 2026 Dazzer Ltd.')) misses.push('Could not find LICENSE reading "Copyright (c) 2026 Dazzer Ltd."');
@@ -270,6 +273,10 @@ test('the licence names Dazzer Ltd., and the READMEs keep the name, logo and bra
   for (const f of ['README.md', 'brand/README.md']) {
     const t = (text(f) ?? '').replace(/\s+/g, ' ');
     if (!/name, logo and brand pictures are trademarks of Dazzer Ltd\. and are not licensed under MIT/.test(t)) misses.push(`Could not find ${f} saying the name, logo and brand pictures are trademarks of Dazzer Ltd. and are not licensed under MIT`);
+  }
+  for (const f of BRAND_SVG) {
+    const lines = (text(f) ?? '').split('\n');
+    if (!/^<svg\b[^>]*>$/.test(lines[0]) || lines[1] !== TRADEMARK) misses.push(`Could not find ${f} carrying the trademark note`);
   }
   assert.ok(!misses.length, misses.join('\n'));
 });

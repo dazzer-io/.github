@@ -25,7 +25,7 @@ To report a security problem, follow [SECURITY.md](SECURITY.md); please do not o
 | Engineer review | `.github/workflows/engineer-review.yml`, `engineer-review/` | Sets the commit status `Engineer review`, pending until a person who may merge has recorded a review of the pull request's head commit. See [engineer-review/README.md](engineer-review/README.md). |
 | Leak check | `leak-check/` | Refuses a change that adds a private name, held only as a one-way hash. See [leak-check/README.md](leak-check/README.md). |
 | Checklist | `checklist/` | Reads a repository against the public repository checklist and prints `checklist: N of M`, failing on an item that is on and fails. An item is switched on, off or later, with its reason, in `checklist/items.json`. |
-| Decide tests | `.github/workflows/decide-tests.yml` | Runs the leak check, the checklist and this repository's own tests on every pull request. |
+| Decide tests | `.github/workflows/decide-tests.yml`, `scripts/internal-names.mjs` | Runs the leak check, the internal-names read, the checklist and this repository's own tests on every pull request. The internal-names read refuses a file naming an internal phrase, or a comment of the workflow or the lint script naming an internal workflow or setting, each held in `scripts/internal-names.json` as a hash keyed like the leak check's list. |
 
 Every workflow here grants its token nothing at the top (`permissions: {}`), each job names the
 least it needs, and every action is pinned by its full commit id.

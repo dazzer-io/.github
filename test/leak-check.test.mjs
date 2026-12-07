@@ -427,3 +427,149 @@ test('a known.json entry with "in": "name" accepts a name finding, and a plain e
   assert.notEqual(plain.status, 0, `${NOT_REFUSED}: a plain entry, meant for file contents, accepted a name finding: ${plain.out}`);
   assertNoPlain(`${accepted.out}${plain.out}`);
 });
+
+// ---------- personal data and history ----------
+
+// Invented personal data, built in pieces so this file holds none the detectors would find.
+const MEMBER = ['owner', 'member', 'id'].join('_');
+const WORK_LIST = `${JSON.stringify({ tasks: [{ [MEMBER]: 4127, assignee: 'Mira Quell', title: 'An invented task' }] }, null, 1)}\n`;
+const INVENTED = ['4127', 'Mira', 'Quell'];
+const assertNoInvented = (out) => {
+  for (const p of INVENTED) assert.ok(!out.includes(p), `the run's output repeats what it found (${p}): ${out}`);
+};
+// A keyed list holding the invented person alone, under the fixture key.
+const personList = () => {
+  const f = path.join(tmp(), 'list.json');
+  fs.writeFileSync(f, JSON.stringify({ keyCheck: hashes.keyCheck(KEY), people: [hashes.oneWay('Mira Quell', KEY)] }));
+  return f;
+};
+const scanHistory = (dir, known = { 'role-addresses': [], findings: [] }) =>
+  run(['--hashes', personList(), '--known', writeKnown(tmp(), known), '--repository', 'example-org/demo', '--owner', 'example-org', '--root', dir, '--history']);
+
+test('personal() finds a member-id field, an email address and a phone number by line, and passes reserved and role addresses', () => {
+  assert.equal(typeof scan.personal, 'function', `${NOT_REFUSED}: leak-check/scan.mjs has no personal (${scan.missing ?? 'not exported'})`);
+  const role = ['help', 'lanternfold.io'].join('@');
+  const known = { roles: [role], findings: [] };
+  const fields = [`"${MEMBER}": 4127`, `${MEMBER}: 4127`, `${'ownerMember'}Id = 4127;`, `WHERE ${'member'}_id = 4127`];
+  for (const f of fields) assert.deepEqual(scan.personal(`x\n${f}\n`, 'a.txt', { known }).map((h) => [h.line, h.kind]), [[2, 'member-ids']], `${NOT_REFUSED}: the member-id field ${f.replace('4127', 'N')} was not found`);
+  const mail = ['mira', 'lanternfold.io'].join('@');
+  assert.deepEqual(scan.personal(`Write to ${mail}.\n`, 'a.md', { known }).map((h) => h.kind), ['emails'], `${NOT_REFUSED}: an email address was not found`);
+  const phone = ['+44', '20', '7946', '0958'].join(' ');
+  assert.deepEqual(scan.personal(`Call ${phone}.\n`, 'a.md', { known }).map((h) => h.kind), ['phones'], `${NOT_REFUSED}: a phone number was not found`);
+  for (const ok of ['maker@example.com', 'a@b.example.org', 'x@host.invalid', 'y@z.test', '12345+maker@users.noreply.github.com', role, 'version 1.2.3 at +0000', 'sha512-ab+12345678901cd==']) {
+    assert.deepEqual(scan.personal(`${ok}\n`, 'a.md', { known }), [], `a reserved, role or ordinary text was found as personal data: ${ok.replace(/\d/g, 'N')}`);
+  }
+  const accepted = scan.personal(`Write to ${mail}.\n`, 'a.md', { known: { roles: [], findings: [{ path: 'a.md', kind: 'emails' }] } });
+  assert.deepEqual(accepted, [], 'a finding known.json accepts by path and kind was not passed');
+  const scoped = { roles: [], findings: [{ repository: 'example-org/alpha', path: 'a.md', kind: 'emails' }] };
+  assert.deepEqual(scan.personal(`Write to ${mail}.\n`, 'a.md', { known: scoped, repository: 'example-org/alpha' }), [], 'a finding known.json accepts for this repository was not passed');
+  assert.deepEqual(scan.personal(`Write to ${mail}.\n`, 'a.md', { known: scoped, repository: 'example-org/beta' }).map((h) => h.kind), ['emails'], `${NOT_REFUSED}: an entry for another repository accepted the same path`);
+  assertNoInvented(JSON.stringify(scan.personal(WORK_LIST, 'w.json', { known })));
+});
+
+test('the history is read blob by blob: a work list and an enrolled name at HEAD, after their removal, added only in a merge, and in UTF-16, never printed', () => {
+  const dir = repoOf({ 'README.md': 'A public readme.\n', 'data/work.json': WORK_LIST, 'notes.md': 'Thanks, maker@example.com.\n' });
+  const atHead = scanHistory(dir);
+  assert.notEqual(atHead.status, 0, `${NOT_REFUSED}: a work list with member ids at HEAD passed: ${atHead.out}`);
+  assert.match(atHead.out, /history: commit [0-9a-f]{40}, data\/work\.json:\d+: a member-id field/, `${NOT_REFUSED}: the member-id field at HEAD is not named by commit and path: ${atHead.out}`);
+  assert.match(atHead.out, /history: commit [0-9a-f]{40}, data\/work\.json:\d+: a private person's name/, `${NOT_REFUSED}: the enrolled name at HEAD is not found in history: ${atHead.out}`);
+  assert.doesNotMatch(atHead.out, /notes\.md/, `an address at a reserved domain was found: ${atHead.out}`);
+  git(dir, 'rm', '-r', '-q', 'data');
+  commitAll(dir, 'remove');
+  const removed = scanHistory(dir);
+  assert.notEqual(removed.status, 0, `${NOT_REFUSED}: a work list removed from HEAD passed, though its history ships with every clone: ${removed.out}`);
+  // Added only in a merge's resolution, then removed: git log -p never shows it.
+  git(dir, 'checkout', '-q', '-b', 'side');
+  git(dir, 'commit', '-q', '--allow-empty', '-m', 'side');
+  git(dir, 'checkout', '-q', 'main');
+  git(dir, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+  fs.writeFileSync(path.join(dir, 'later.json'), WORK_LIST.replace('An invented task', 'Another invented task'));
+  fs.writeFileSync(path.join(dir, 'notes.bin'), Buffer.from('Mira Quell\n', 'utf16le'));
+  const merge = commitAll(dir, 'merge');
+  git(dir, 'rm', '-q', 'later.json', 'notes.bin');
+  commitAll(dir, 'two');
+  const r = scanHistory(dir);
+  assert.equal(r.status, 1, `${NOT_REFUSED}: data added only in a merge passed: ${r.out}`);
+  assert.match(r.out, new RegExp(`history: commit ${merge}, later\\.json:\\d+: a member-id field`), `${NOT_REFUSED}: the merge-only work list is not named by the merge: ${r.out}`);
+  assert.match(r.out, new RegExp(`history: commit ${merge}, notes\\.bin:1: a private person's name`), `${NOT_REFUSED}: the name in a UTF-16 file is not found: ${r.out}`);
+  assert.match(noticeOf(r.out) ?? '', /; history: \d+ blobs read, \d+ new findings, 0 known$/, `the notice does not count the history: ${r.out}`);
+  assertNoInvented(`${atHead.out}${removed.out}${r.out}`);
+});
+
+test('known.json accepts a history finding by commit and path alone', () => {
+  const dir = repoOf({ 'README.md': 'A public readme.\n', 'data/work.json': WORK_LIST });
+  const commit = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'rm', '-r', '-q', 'data');
+  commitAll(dir, 'remove');
+  const r = scanHistory(dir, { findings: [{ commit: commit.slice(0, 12), path: 'data/work.json' }] });
+  assert.equal(r.status, 0, `a history finding accepted by commit and path was refused: ${r.out}`);
+  assert.match(r.out, /^known in history: commit [0-9a-f]{40}, data\/work\.json:\d+ /m, `the accepted history finding is not listed as known: ${r.out}`);
+  const other = scanHistory(dir, { findings: [{ commit: commit.slice(0, 12), path: 'elsewhere.json' }] });
+  assert.equal(other.status, 1, `${NOT_REFUSED}: an entry for another path accepted the finding: ${other.out}`);
+  assertNoInvented(`${r.out}${other.out}`);
+});
+
+test('a shallow clone refuses the history reading, naming fetch-depth 0', () => {
+  const origin = repoOf({ 'a.md': 'one\n' });
+  fs.writeFileSync(path.join(origin, 'a.md'), 'two\n');
+  commitAll(origin, 'two');
+  const work = tmp();
+  git(work, 'clone', '-q', '--depth=1', `file://${origin}`, 'copy');
+  const r = scanHistory(path.join(work, 'copy'));
+  assert.equal(r.status, 1, `${NOT_REFUSED}: a shallow clone's history was read as clean: ${r.out}`);
+  assert.match(r.out, /^::error title=Leak check::could not read the history: .*fetch-depth: 0/m, `the refusal does not name fetch-depth 0: ${r.out}`);
+  assert.match(noticeOf(r.out) ?? '', /history: unknown/, `a cut history was counted as read: ${r.out}`);
+});
+
+test('fetching the served refs leaves a complete checkout complete; history is read from HEAD, branches and tags, never a pull request ref or a local-only branch', () => {
+  const origin = repoOf({ 'README.md': 'A public readme.\n' });
+  git(origin, 'checkout', '-q', '-b', 'pull-5');
+  fs.writeFileSync(path.join(origin, 'served.json'), WORK_LIST);
+  const pull = commitAll(origin, 'served only on a pull request ref');
+  git(origin, 'checkout', '-q', 'main');
+  git(origin, 'update-ref', 'refs/pull/5/head', pull);
+  git(origin, 'branch', '-q', '-D', 'pull-5');
+  const work = tmp();
+  git(work, 'clone', '-q', '--no-local', origin, 'full');
+  const full = path.join(work, 'full');
+  git(full, 'checkout', '-q', '-b', 'mine');
+  fs.writeFileSync(path.join(full, 'mine.json'), WORK_LIST);
+  commitAll(full, 'local only');
+  git(full, 'checkout', '-q', 'main');
+  const scanFull = () => run(['--hashes', personList(), '--known', writeKnown(tmp(), { 'role-addresses': [], findings: [] }), '--repository', 'example-org/demo', '--owner', 'example-org', '--root', full, '--refs', 'origin', '--history']);
+  const r = scanFull();
+  assert.equal(git(full, 'rev-parse', '--is-shallow-repository'), 'false', `fetching the served refs made a complete checkout shallow, so the history read after it is refused: ${r.out}`);
+  assert.doesNotMatch(r.out, /could not read the history/, `a complete checkout's history was refused after its served refs were fetched: ${r.out}`);
+  // A stranger's pull request is no change of this repository and its owner cannot remove it, so
+  // what it holds is a ref finding, listed and counted, never a history finding that fails the run.
+  assert.equal(r.status, 0, `a finding only on a pull request ref failed the run, though neither a change nor the owner can remove it: ${r.out}`);
+  assert.match(r.out, /refs\/pull\/5\/head: served\.json:\d+ a private person's name/, `the finding on the pull request ref is not listed as a ref finding: ${r.out}`);
+  assert.doesNotMatch(r.out, /history: commit [0-9a-f]{40}, served\.json/, `a blob served only on a pull request ref was read as history: ${r.out}`);
+  assert.doesNotMatch(r.out, /mine\.json/, `a local-only branch, never served, was read as history: ${r.out}`);
+  // The same commit served on a branch is the owner's own history, so it fails.
+  git(origin, 'update-ref', 'refs/heads/parked', pull);
+  const onBranch = scanFull();
+  assert.equal(onBranch.status, 1, `${NOT_REFUSED}: the same finding on a served branch passed: ${onBranch.out}`);
+  assert.match(onBranch.out, /history: commit [0-9a-f]{40}, served\.json:\d+: a member-id field/, `${NOT_REFUSED}: the history read missed the branch the remote serves: ${onBranch.out}`);
+  git(work, 'clone', '-q', '--depth=1', `file://${origin}`, 'shallow');
+  const served = scan.remoteRefs(path.join(work, 'shallow'), 'origin');
+  assert.ok(served.refs.includes('refs/pull/5/head'), `a shallow checkout no longer lists the pull request ref its remote serves: ${served.refs}`);
+  assert.ok(served.serve('refs/pull/5/head').some((f) => f.path === 'served.json'), 'a shallow checkout no longer fetches the pull request ref its remote serves');
+  assertNoInvented(`${r.out}${onBranch.out}`);
+});
+
+test('the action reads history unless told not to, and the README states the limit', () => {
+  const action = parse(fs.readFileSync(path.join(ROOT, 'leak-check', 'action.yml'), 'utf8'));
+  assert.equal(String(action.inputs?.history?.default), 'true', `the action does not read history by default: ${JSON.stringify(action.inputs?.history)}`);
+  const step = (action.runs?.steps ?? []).find((s) => typeof s.run === 'string' && /scan\.mjs/.test(s.run));
+  assert.equal(step.env?.LEAK_HISTORY, '${{ inputs.history }}', 'the scan step does not read the history input');
+  const dir = repoOf({ 'data/work.json': WORK_LIST });
+  const env = { ...GIT_ENV, LEAK_HASHES: HASHES, LEAK_KNOWN: '', LEAK_REMOTE: 'nowhere', LEAK_PATH: dir, LEAK_ACTION: path.join(ROOT, 'leak-check'), LEAK_REPOSITORY: 'dazzer-io/example', LEAK_OWNER: 'dazzer-io', GITHUB_WORKSPACE: dir };
+  const on = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...env, LEAK_HISTORY: 'true' } });
+  assert.notEqual(on.status, 0, `${NOT_REFUSED}: the step with history on passed a work list: ${on.stdout}${on.stderr}`);
+  assert.match(on.stdout, /history: commit/, `the step with history on did not read history: ${on.stdout}`);
+  const off = spawnSync('bash', ['-c', step.run], { encoding: 'utf8', env: { ...env, LEAK_HISTORY: 'false' } });
+  assert.doesNotMatch(off.stdout, /history:/, `the step with history false still read history: ${off.stdout}`);
+  const t = fs.readFileSync(path.join(ROOT, 'leak-check', 'README.md'), 'utf8').replace(/\s+/g, ' ').toLowerCase();
+  for (const said of ['every blob', 'fetch-depth: 0', 'only when it is on the organisation\'s keyed people list', 'read at its head alone', 'member-id field']) assert.ok(t.includes(said), `the README does not say ${said}`);
+});

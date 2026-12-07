@@ -5,6 +5,8 @@
 
 # dazzer-io/.github
 
+[![Decide tests](https://github.com/dazzer-io/.github/actions/workflows/decide-tests.yml/badge.svg)](https://github.com/dazzer-io/.github/actions/workflows/decide-tests.yml)
+
 This repository is the public home of three things for Dazzer's GitHub organisation:
 
 - **The organisation profile.** `profile/README.md` is the page shown at
@@ -16,7 +18,7 @@ This repository is the public home of three things for Dazzer's GitHub organisat
 
 To report a security problem, follow [SECURITY.md](SECURITY.md); please do not open a public issue.
 
-## The shared checks
+## What the shared checks do
 
 | Check | Files | What it does |
 |---|---|---|
@@ -24,8 +26,9 @@ To report a security problem, follow [SECURITY.md](SECURITY.md); please do not o
 | Security scan | `.github/workflows/security-scan.yml`, `security-scan/` | Scans only what a change brings in: dependency advisories, leaked secrets, static analysis, and workflows that sign in to GitHub with a person's token. See [security-scan/README.md](security-scan/README.md). |
 | Engineer review | `.github/workflows/engineer-review.yml`, `engineer-review/` | Sets the commit status `Engineer review`, pending until a person who may merge has recorded a review of the pull request's head commit. See [engineer-review/README.md](engineer-review/README.md). |
 | Leak check | `leak-check/` | Refuses a change that adds a private name, held only as a one-way hash. See [leak-check/README.md](leak-check/README.md). |
-| Checklist | `checklist/` | Reads a repository against the public repository checklist and prints `checklist: N of M`, failing on an item that is on and fails. An item is switched on, off or later, with its reason, in `checklist/items.json`. |
-| Decide tests | `.github/workflows/decide-tests.yml`, `scripts/internal-names.mjs` | Runs the leak check, the internal-names read, the checklist and this repository's own tests on every pull request. The internal-names read refuses a file naming an internal phrase, or a comment of the workflow or the lint script naming an internal workflow or setting, each held in `scripts/internal-names.json` as a hash keyed like the leak check's list. |
+| Checklist | `checklist/` | Reads a repository against the public repository checklist and prints `checklist: N of M`, failing on an item that is on and fails. An item is switched on, off or later, with its reason, in `checklist/items.json`. A calling repository supplies `.github/checklist-inventory.json`, naming its test files, its runtime files with the runner of each, and any code files it holds out with why; the checklist reads its test runners' JUnit and LCOV reports against it, so every test file has to run and every runtime file has to be covered. An item that is on and cannot be read, for want of a report or a file, fails, saying why; the one unknown that fails nothing is a runtime file whose inventory entry sets `report` to null and names the runner that writes no coverage report. CL3, R8 and DA3 read every path, the README and `AGENTS.md` against the organisation's keyed list of internal phrases: a caller reads them with `mode: keyed` and `leak-check-key: ${{ secrets.LEAK_CHECK_KEY }}` in a job of its own that installs nothing and runs no test or script of the checked code, since any code in a job can read the secrets that job holds; without the key the keyed mode fails. The full mode, the default, is never handed the key (a `leak-check-key` handed to it fails, pointing at `mode: keyed` in its own job), and the caller hands it `keyed-result: ${{ needs.<keyed job>.result }}` and the keyed mode's `keyed-states` output, handed on as a keyed job output (`keyed-states: ${{ needs.<keyed job>.outputs.<name> }}`): it fails CL3, R8 and DA3 unless that result is `success`, and then prints and counts each as the keyed mode read it (a keyed `n/a` stays `n/a`), failing one whose state is missing or unreadable, so the caller's required check, waiting on the keyed job with `if: ${{ always() }}`, is never green on what no keyed run read. A `LEAK_CHECK_KEY` in the caller's env fails the full mode as the input does. |
+| Scorecard gate | `.github/workflows/scorecard.yml`, `scorecard-gate/` | Runs OpenSSF Scorecard on every change to main and every branch protection change, uploads its results to code scanning, then fails only on the Security-Policy, Token-Permissions, Pinned-Dependencies and Dangerous-Workflow checks, read from Scorecard's JSON results, where a check Scorecard could not run reads unread and fails. |
+| Decide tests | `.github/workflows/decide-tests.yml`, `scripts/internal-names.mjs` | On every pull request, runs the leak check, the internal-names read and the checklist's keyed read in a job of their own, the one job handed the key; then, in the required `decide-tests` job, which names no secret and fails unless that job passed, this repository's own tests with their reports and the full checklist. The internal-names read refuses a file naming an internal phrase, or a comment of the workflow or the lint script naming an internal workflow or setting, each held in `scripts/internal-names.json` as a hash keyed like the leak check's list. |
 
 Every workflow here grants its token nothing at the top (`permissions: {}`), each job names the
 least it needs, and every action is pinned by its full commit id.

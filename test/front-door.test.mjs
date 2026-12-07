@@ -75,43 +75,16 @@ test('the community files are present and say what they promise: licence, securi
     const d = parse(deps);
     const ecosystems = (d.updates ?? []).map((u) => u['package-ecosystem']);
     for (const e of ['github-actions', 'npm']) if (!ecosystems.includes(e)) misses.push(`Could not find dependabot.yml keeping ${e} current: it names ${JSON.stringify(ecosystems)}`);
+    // Every folder holding an action of its own has its pins kept current, or they go stale.
+    const watched = (d.updates ?? []).filter((u) => u['package-ecosystem'] === 'github-actions').flatMap((u) => [u.directory, ...(u.directories ?? [])]).filter(Boolean);
+    const held = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter((f) => /(^|\/)action\.ya?ml$/.test(f)).map((f) => `/${f.replace(/\/?action\.ya?ml$/, '')}`);
+    for (const dir of held) if (!watched.includes(dir)) misses.push(`Could not find dependabot.yml keeping the pins of ${dir} current: its github-actions updates watch ${JSON.stringify(watched)}`);
     for (const u of d.updates ?? []) {
       if (!(u.cooldown?.['default-days'] > 0)) misses.push(`Could not find a cooldown on dependabot.yml's ${u['package-ecosystem']} updates`);
       if (!isMap(u.groups) || !Object.values(u.groups).some((g) => Array.isArray(g.patterns) && g.patterns.length)) misses.push(`Could not find dependabot.yml grouping its ${u['package-ecosystem']} updates`);
     }
   }
   assert.ok(!misses.length, misses.join('\n'));
-});
-
-// The checks that judge which machine a job runs on and that record test times are internal: they
-// live in a private repository, and nothing here holds, names or calls them. A tracked file under
-// either folder, their workflow or their tests, or a line naming one of their files, is refused.
-const INTERNAL = ['mach' + 'ine-rule', 'test' + '-times'];
-const INTERNAL_FILE = new RegExp(`^(?:${INTERNAL.join('|')})/|^\\.github/workflows/(?:${INTERNAL.join('|')})\\.ya?ml$|^test/(?:fixtures/)?(?:${INTERNAL.join('|')})`);
-// A name may carry on after a hyphen (an internal word, a hyphen, then more), so the word runs on through
-// letters, digits and hyphens before the ending is read.
-const INTERNAL_NAME = new RegExp(`\\b(?:${INTERNAL.join('|')})[\\w-]*(?:/|\\.ya?ml\\b|\\.test\\.mjs\\b)`);
-const INTERNAL_FAULT = 'the fresh repository holds an internal check file';
-
-test('no internal check is held, named or called: no folder, workflow or test of the machine line or the test times', () => {
-  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\0').filter(Boolean);
-  assert.ok(files.includes('README.md'), `Could not find this repository's files as git sees them: ${files.length} read`);
-  const misses = files.filter((f) => INTERNAL_FILE.test(f)).map((f) => `Could not find this repository free of ${f}: ${INTERNAL_FAULT}`);
-  for (const dir of INTERNAL) if (existsSync(at(dir))) misses.push(`Could not find this repository free of the folder ${dir}/: ${INTERNAL_FAULT}`);
-  for (const f of files) {
-    const t = text(f);
-    if (t === null || f.startsWith('test/fixtures/')) continue;
-    t.split('\n').forEach((l, i) => { if (INTERNAL_NAME.test(l)) misses.push(`Could not find ${f}:${i + 1} free of a name of an internal check file: ${l.trim().slice(0, 160)}`); });
-  }
-  // The rule refuses what it is for and nothing more: invented paths, read the same way.
-  const [MR, TT] = INTERNAL;
-  for (const [f, want] of [[`${MR}/judge.mjs`, true], [`${TT}/record.mjs`, true], [`.github/workflows/${MR}.yml`, true], [`test/${MR}.test.mjs`, true], [`test/fixtures/${TT}/history.json`, true], ['leak-check/scan.mjs', false], ['test/front-door.test.mjs', false]]) {
-    if (INTERNAL_FILE.test(f) !== want) misses.push(`Could not find ${f} ${want ? 'refused' : 'admitted'} by the internal-file rule`);
-  }
-  for (const [l, want] of [[`  run: node --test test/${MR}-ruleset.test.mjs`, true], [`# see .github/workflows/${TT}-record.yml`, true], [`${MR}/judge.mjs`, true], ['  run: node --test test/front-door.test.mjs', false], [`the ${MR} word, with no file ending`, false]]) {
-    if (INTERNAL_NAME.test(l) !== want) misses.push(`Could not find "${l}" ${want ? 'refused' : 'admitted'} by the internal-name rule`);
-  }
-  assert.ok(!misses.length, `${misses.join('\n')}\n(${misses.length} lines)`);
 });
 
 // What no document or comment here may carry. Private repository names are not among them: the leak

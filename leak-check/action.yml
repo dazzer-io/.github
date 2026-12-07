@@ -1,8 +1,12 @@
-# Leak check: reads every file the caller's checkout tracks and the tip of every branch, tag and
-# pull request ref the remote serves for private repository names, private people's names and
-# private addresses, held only as one-way hashes keyed with the organisation's key (hashes.json
-# beside this file). A finding in the files that known.json does not accept fails the step;
-# findings on refs are counted apart and fail nothing, since a change cannot remove them. Each run
+# Leak check: reads every file the caller's checkout tracks, every blob its history holds (HEAD,
+# branches and tags, never a pull request ref's) and the tip of every branch, tag and pull request
+# ref the remote serves for private repository names,
+# private people's names and private addresses, held only as one-way hashes keyed with the
+# organisation's key (hashes.json beside this file), and the history for member-id fields, email
+# addresses and phone numbers too. A finding in the files or the history that known.json does not
+# accept fails the step, and so does a shallow checkout, whose history is cut (check out with
+# fetch-depth: 0); findings on refs are counted apart and fail nothing, since a change cannot
+# remove them. Each run
 # records one notice titled "Leak check" with its counts. The calling job grants contents: read,
 # checks the repository out first and hands the key (the secret LEAK_CHECK_KEY) as the key input;
 # the action adds no grant and reads no other secret. GitHub hands no secret to a pull request from
@@ -29,6 +33,10 @@ inputs:
     description: The checkout to read. Empty reads the workspace.
     required: false
     default: ''
+  history:
+    description: Read every blob the history holds; the checkout needs fetch-depth 0. false reads the files and refs alone.
+    required: false
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -37,7 +45,7 @@ runs:
       with:
         node-version: 24
 
-    - name: Read the files and refs for private names
+    - name: Read the files, history and refs for private names
       shell: bash
       env:
         LEAK_HASHES: ${{ inputs.hashes }}
@@ -48,15 +56,19 @@ runs:
         LEAK_REPOSITORY: ${{ github.repository }}
         LEAK_OWNER: ${{ github.repository_owner }}
         LEAK_CHECK_KEY: ${{ inputs.key }}
+        LEAK_HISTORY: ${{ inputs.history }}
       run: |
         if [ -z "$LEAK_CHECK_KEY" ]; then
           echo "::error title=Leak check::no key: the key input is empty, so the keyed list cannot be read. A pull request from a fork is handed no secret by GitHub; the check runs on a branch of this repository, or the calling job passes the secret LEAK_CHECK_KEY as key."
           exit 1
         fi
+        history=(--history)
+        if [ "$LEAK_HISTORY" = false ]; then history=(); fi
         node "$LEAK_ACTION/scan.mjs" \
           --hashes "${LEAK_HASHES:-$LEAK_ACTION/hashes.json}" \
           --known "${LEAK_KNOWN:-$LEAK_ACTION/known.json}" \
           --repository "$LEAK_REPOSITORY" \
           --owner "$LEAK_OWNER" \
           --root "${LEAK_PATH:-$GITHUB_WORKSPACE}" \
-          --refs "$LEAK_REMOTE"
+          --refs "$LEAK_REMOTE" \
+          "${history[@]}"

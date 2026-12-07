@@ -1,10 +1,34 @@
 # Checklist: reads the caller's checkout against the public repository checklist (items.json
 # beside this file) and prints one line per item and "checklist: N of M". An item that is on for
-# the repository's kind and fails turns the step red, naming it. Items read from GitHub settings,
-# the website or a listing, and items a person judges, are named and read elsewhere. The step
-# reads code alone: the calling job grants contents: read and checks the repository out first;
-# the action adds no grant and reads no secret. It installs its one package, the YAML reader,
-# pinned in this repository's package-lock.json, with no install script run.
+# the repository's kind and fails turns the step red, naming it, and so does an on item that cannot
+# be read: an unknown is never a pass. Items read from GitHub settings, the website or a listing,
+# and items a person judges, are named and read elsewhere. The step reads code alone: the calling
+# job grants contents: read and checks the repository out first, with fetch-depth: 0, since the
+# history is read for personal data, and the action adds no grant.
+#
+# It runs in one of two modes. The keyed mode reads CL3, R8 and DA3 alone, against the
+# organisation's machinery phrases held keyed, under the organisation secret LEAK_CHECK_KEY handed
+# as the input leak-check-key. It sets up nothing and installs nothing: it runs the runner's own
+# node (or one a first-party step before it set up) on this action's files, which load node:
+# built-ins and the leak check's and internal-names' helpers alone, and runs none of the checked
+# repository's code. Any code in a job can read every secret the job was handed from the runner's
+# memory, so a caller runs the keyed mode in a job of its own holding the key, with no install, no
+# test and no generator in it, and with no key handed (a pull request from a fork) it stops red, as
+# the leak check does. The full mode, the default, reads every other item, runs the checked
+# repository's own generator for CL1 and CL2, and installs its one package, the YAML reader, pinned
+# in this repository's package-lock.json, with no install script run. It is never handed the key:
+# a leak-check-key handed to it, or a LEAK_CHECK_KEY in the caller's env, fails the step before
+# anything is set up. It fails CL3, R8 and DA3 unless its keyed-result input, the caller's
+# needs.<keyed job>.result, is success; then it prints and counts each as its keyed-states input,
+# the keyed mode's keyed-states output carried through the keyed job's outputs, says the keyed run
+# read it, and fails one it carries no readable state for, so a full run never reads green, or
+# counts, what no keyed run read so.
+#
+# It passes the calling repository's name, so an item that repository lists in
+# .github/checklist-waiting.json waits only as far as checklist/waiting.json here authorises it.
+# CL5 and CL6 read what the caller's test runners reported, the JUnit and LCOV files in the reports
+# folder and every folder beneath it, so the caller runs its tests first; which files are tests and
+# runtime files, and which runner runs each, the caller says in its .github/checklist-inventory.json.
 name: Checklist
 description: Reads a repository against the public repository checklist and fails on a required item that fails.
 inputs:
@@ -16,20 +40,81 @@ inputs:
     description: The kind of repository, org-home or plugin, comma separated. Empty reads it from the checkout.
     required: false
     default: ''
+  reports:
+    description: The folder the test runners wrote their JUnit and LCOV reports into, each runner in a folder of its own beneath it. Empty reads no report, so CL5 and CL6 find no test run.
+    required: false
+    default: ''
+  inventory:
+    description: The caller's inventory of test files, runtime files and held-out files. Empty reads .github/checklist-inventory.json in the checkout.
+    required: false
+    default: ''
+  mode:
+    description: full reads every item but CL3, R8 and DA3, which it takes from keyed-result and keyed-states; keyed reads those three alone under the key, in a job of the caller's own that installs and runs nothing else.
+    required: false
+    default: full
+  leak-check-key:
+    description: The organisation secret LEAK_CHECK_KEY, which the keyed mode needs and stops red without. Handed to the full mode, it fails the step.
+    required: false
+    default: ''
+  keyed-result:
+    description: The full mode's gate on CL3, R8 and DA3, the result of the caller's keyed job (needs.<keyed job>.result). Anything but success, empty included, fails them.
+    required: false
+    default: ''
+  keyed-states:
+    description: What the keyed mode read of CL3, R8 and DA3, its keyed-states output handed on as a keyed job output (needs.<keyed job>.outputs.<name>). The full mode prints and counts each as carried; absent or unreadable, it fails them.
+    required: false
+    default: ''
+outputs:
+  keyed-states:
+    description: The keyed mode's reading of CL3, R8 and DA3, as "CL3=pass R8=pass DA3=n/a", for the caller's full mode.
+    value: ${{ steps.keyed.outputs.states }}
 runs:
   using: composite
   steps:
+    - name: Refuse the key in the full mode
+      if: ${{ inputs.mode != 'keyed' && (inputs.leak-check-key != '' || env.LEAK_CHECK_KEY != '') }}
+      shell: bash
+      run: |
+        echo "::error title=Checklist::the key reached the full mode, which runs the checked repository's code, as an input or as LEAK_CHECK_KEY in the env: hand it only to mode: keyed, in a job of its own, and hand the full mode that job's result as keyed-result"
+        exit 1
+
     - name: Set up Node
+      if: ${{ inputs.mode != 'keyed' }}
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: 24
 
     - name: Read the checkout against the checklist
+      if: ${{ inputs.mode != 'keyed' }}
+      shell: bash
+      env:
+        CHECKLIST_ACTION: ${{ github.action_path }}
+        CHECKLIST_MODE: ${{ inputs.mode }}
+        CHECKLIST_PATH: ${{ inputs.path }}
+        CHECKLIST_KIND: ${{ inputs.kind }}
+        CHECKLIST_REPO: ${{ github.repository }}
+        CHECKLIST_REPORTS: ${{ inputs.reports }}
+        CHECKLIST_INVENTORY: ${{ inputs.inventory }}
+        CHECKLIST_KEYED_RESULT: ${{ inputs.keyed-result }}
+        CHECKLIST_KEYED_STATES: ${{ inputs.keyed-states }}
+        # The full run executes the checked repository's own generator, so it never holds the key.
+        LEAK_CHECK_KEY: ''
+      run: |
+        [ "$CHECKLIST_MODE" = full ] || { echo "::error title=Checklist::mode is full or keyed, not $CHECKLIST_MODE"; exit 1; }
+        [ -d "$CHECKLIST_ACTION/../node_modules/yaml" ] || (cd "$CHECKLIST_ACTION/.." && npm ci --ignore-scripts --no-audit --no-fund)
+        args=()
+        [ -n "$CHECKLIST_REPORTS" ] && args+=(--reports "$CHECKLIST_REPORTS")
+        [ -n "$CHECKLIST_INVENTORY" ] && args+=(--inventory "$CHECKLIST_INVENTORY")
+        node "$CHECKLIST_ACTION/run.mjs" --root "${CHECKLIST_PATH:-$GITHUB_WORKSPACE}" --kind "$CHECKLIST_KIND" --repo "$CHECKLIST_REPO" --keyed-result "$CHECKLIST_KEYED_RESULT" --keyed-states "$CHECKLIST_KEYED_STATES" "${args[@]}"
+
+    - name: Read the README, AGENTS.md and every path for the keyed machinery phrases
+      id: keyed
+      if: ${{ inputs.mode == 'keyed' }}
       shell: bash
       env:
         CHECKLIST_ACTION: ${{ github.action_path }}
         CHECKLIST_PATH: ${{ inputs.path }}
         CHECKLIST_KIND: ${{ inputs.kind }}
-      run: |
-        [ -d "$CHECKLIST_ACTION/../node_modules/yaml" ] || (cd "$CHECKLIST_ACTION/.." && npm ci --ignore-scripts --no-audit --no-fund)
-        node "$CHECKLIST_ACTION/run.mjs" --root "${CHECKLIST_PATH:-$GITHUB_WORKSPACE}" --kind "$CHECKLIST_KIND"
+        CHECKLIST_REPO: ${{ github.repository }}
+        LEAK_CHECK_KEY: ${{ inputs.leak-check-key }}
+      run: node "$CHECKLIST_ACTION/run.mjs" --keyed --root "${CHECKLIST_PATH:-$GITHUB_WORKSPACE}" --kind "$CHECKLIST_KIND" --repo "$CHECKLIST_REPO"

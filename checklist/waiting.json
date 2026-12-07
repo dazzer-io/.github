@@ -1,0 +1,15 @@
+{
+  "dazzer-io/dazzer-plugin": [
+    {"id": "SP3", "owner": "the server", "files": ["docs/decisions/0003-one-way-in.md", "docs/how-it-works.md"]},
+    {"id": "R3", "owner": "the server", "files": ["README.md"]},
+    {"id": "R4", "owner": "the server", "files": ["README.md"]},
+    {"id": "R10", "owner": "the server", "files": ["README.md"]},
+    {"id": "BR3", "owner": "the server", "files": ["source/words.json", "plugins/dazzer/instructions/copilot.md", "docs/decisions/0003-one-way-in.md", "source/rulebook/using-dazzer/SKILL.md", "plugins/dazzer/skills/using-dazzer/SKILL.md", "store/claude/skills/using-dazzer/SKILL.md", "store/dazzer/skills/using-dazzer/SKILL.md"]},
+    {"id": "CL1", "owner": "the server", "files": ["docs/install.md", "README.md"]},
+    {"id": "DP14", "owner": "the server", "files": ["docs/install.md", "docs/install/", "tools.manifest.json"]},
+    {"id": "IN3", "owner": "the server", "files": ["docs/install.md", "docs/install/", "tools.manifest.json"]},
+    {"id": "IN5", "owner": "the server", "files": ["docs/install.md", "docs/install/", "tools.manifest.json"]},
+    {"id": "DA4", "owner": "the server", "files": ["docs/decisions/0004-four-things.md"]},
+    {"id": "IN6", "owner": "the server", "files": ["docs/install.md"]}
+  ]
+}

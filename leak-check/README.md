@@ -1,15 +1,33 @@
 # Leak check
 
 A composite action for the organisation's public repositories. It refuses a change that adds a
-private name to a tracked file or to a file or folder name.
+private name to a tracked file or to a file or folder name, and a repository whose history holds a
+private name or a person's data.
 
 ## What it reads
 
 - The file contents of every file git tracks in the checkout.
 - The file and folder names of every tracked path: the whole path and each segment of it.
 - The ref names of every branch, tag and pull request ref the remote serves (`git ls-remote`).
-- The ref trees: the tip of each of those refs, fetched one commit deep under `refs/leak-check/`,
-  file contents and file and folder names alike.
+- The ref trees: the tip of each of those refs, fetched under `refs/leak-check/`, file contents
+  and file and folder names alike. A complete checkout is fetched whole, so it stays complete; only
+  a checkout already shallow is fetched one commit deep.
+- The history, read by default (the `history` input is `true` unless set `false`): every blob
+  reachable from what the remote serves, read after the refs are fetched: `HEAD`, the remote
+  branches (`refs/remotes/`), the tags and the branches and tags fetched under
+  `refs/leak-check/`. It never reads `git rev-list --all`, so a branch that exists only in the
+  local clone, never served, is not read as history. Nor does it read a pull request ref's history:
+  anyone may open a pull request, and neither a change nor the owner can remove what it holds, so
+  a pull request ref is read at its tip alone, as a ref finding that fails nothing. Each blob is read once, as a ref's tip is
+  read, so text added only in a merge's resolution, which `git log -p` leaves out, is read, and so
+  is a blob held as UTF-16 or other bytes. There it matches the list and also looks, with no list,
+  for a member-id field (a key ending `member_id` or `MemberId` holding a whole number, in JSON,
+  YAML, JavaScript or SQL), an email address and a phone number. An address at a reserved domain
+  (`example.com`, `example.org`, `example.net`, `.example`, `.invalid`, `.test`, `.localhost`), a
+  GitHub no-reply address or a role address `known.json` lists is not a finding. The history needs
+  the whole of it: since it is read by default, every caller checks out with `fetch-depth: 0`, and
+  a shallow one stops the step red saying so. A caller whose checkout is shallow passes
+  `history: false`.
 
 Before matching, text is normalised: NFKC is applied, and format characters (zero-width joiner and
 space, word joiner, soft hyphen, direction marks and the rest of Unicode's Cf) are read twice, once
@@ -21,6 +39,14 @@ zero-width space, or written in fullwidth or decomposed letters is still found.
 Commit messages, author names and emails, tag messages, pull request titles and bodies, and Git
 LFS content (it reads the LFS pointer file, not the object). A private name in any of these is not
 found by this check.
+
+The limit: a name is found only when it is on the organisation's keyed people list. A real person's
+name not on it, with no member-id field, address or phone number beside it, passes, since no check
+can tell from the text whether a person is real. Another pull request's commits are read at its
+head alone, since a pull request ref's history is not read; a run on a pull request reads that pull
+request's own commits through `HEAD`. On a shallow checkout, read with `history: false`, a pull
+request's own commits are read at its head alone too, since the refs the remote serves are then
+fetched one commit deep.
 
 ## What it looks for
 
@@ -53,6 +79,11 @@ still be confirmed from that commit by someone who guesses it.
   accept fails the step, with an error titled "Leak finding" on its file and line, or saying it is
   in the file or folder name.
 - A run that read no tracked file fails the step, saying it read nothing.
+- A finding in the history that `known.json` does not accept by commit and path fails the step,
+  with an error naming the commit that brought it (`git log -m --find-object` over the same served
+  refs, run only for a finding), its path and line; a blob git could not give, or a history it could not read, fails it
+  too. A finding in the history cannot be removed by a change: rewriting the history is the owner's
+  decision.
 - Findings on branches, tags and pull request refs, in their names or their trees, fail nothing,
   since a change cannot remove them. They are listed in the log by ref, file and line, and counted
   apart.
@@ -73,7 +104,8 @@ Each run records one notice titled "Leak check":
 
     files: N read, F new findings, K known; refs: R read, G findings on branches and tags, P on pull request refs
 
-followed by `; not read: U files, X refs` when anything was not read. A run that read no file says
+followed by `; not read: U files, X refs` when anything was not read, and, when the history was
+read, `; history: B blobs read, H new findings, J known`. A run that read no file says
 `files: read nothing`, and a run given no remote says `refs: not read, no remote was named`.
 
 ## Accepting a finding
@@ -84,7 +116,11 @@ Add it to `findings` in `known.json` with the repository, path, kind and hash th
 
 An entry with no `repository` is accepted in every repository. A finding in a file or folder name
 is accepted only by an entry carrying `"in": "name"`. The same name in another file is a new
-finding.
+finding. A member-id field, address or phone number carries no hash; its entry names the path and
+kind (`member-ids`, `emails` or `phones`). A finding in the history is accepted by an entry naming
+its commit and path, and its kind and hash when it should accept no other:
+
+    { "repository": "<owner>/<name>", "commit": "<7 to 40 hex>", "path": "data/old.json" }
 
 ## Using it
 
@@ -105,17 +141,22 @@ check again from a branch of the repository.
           - uses: actions/checkout@<full commit> # pinned
             with:
               persist-credentials: false
+              fetch-depth: 0
           - uses: dazzer-io/.github/leak-check@<full commit>
             with:
               key: ${{ secrets.LEAK_CHECK_KEY }}
 
+The checkout step sets `fetch-depth: 0`, so the history is whole. A caller that checks out
+shallow passes `history: false`, or the step stops red.
+
 Inputs: `key` (required), `hashes` and `known` (paths, empty for the files beside the action),
-`remote` (default `origin`) and `path` (the checkout, empty for the workspace).
+`remote` (default `origin`), `path` (the checkout, empty for the workspace) and `history` (default
+`true`; `false` reads the files and refs alone).
 
 From a terminal, with the key in the environment:
 
     LEAK_CHECK_KEY=<the key> node leak-check/scan.mjs --hashes leak-check/hashes.json \
-      --known leak-check/known.json --repository <owner>/<name> --refs origin
+      --known leak-check/known.json --repository <owner>/<name> --refs origin --history
 
 ## Making the list
 

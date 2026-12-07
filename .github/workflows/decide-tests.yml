@@ -2,39 +2,49 @@
 # request and merge queue entry, so the decision logic of the shared workflows has CI.
 #
 # The repository ruleset requires a check named "decide-tests" from GitHub Actions; that
-# check is this job's check run, so the job's name must stay exactly "decide-tests"
-# (test/decide-tests-workflow.test.mjs holds it there). The tests read fixtures only:
-# no network, no secrets, read-only token. The one secret the workflow names is the leak
-# check's key, and it reaches two steps alone: the leak check and the internal-names read.
+# check is the decide-tests job's check run, so the job's name must stay exactly "decide-tests"
+# (test/decide-tests-workflow.test.mjs holds it there). The workflow's own token grants nothing;
+# each job reads the code alone, with contents: read.
 #
-# It runs on GitHub's ubuntu-latest. It asks setup-node for Node 24, then installs the one
-# package the tests read, the YAML reader they read workflows with, pinned in
-# package-lock.json, with npm ci --ignore-scripts, so no package's install script runs. The
-# workflow's own token grants nothing; the one job reads the code alone.
+# The one secret the workflow names is the leak check's key, LEAK_CHECK_KEY, and only the job
+# keyed holds it. Any code that runs in a job can read every secret that job was handed from the
+# runner's memory (as a compromised action did in March 2025), so the keyed job runs nothing but
+# the checkout and three readers of this repository's own, each handed the key: the leak check,
+# the internal-names read and the checklist's keyed mode. None installs a package: the leak check
+# sets up Node with GitHub's own pinned setup-node, and the other two run that node on node:
+# built-ins and the leak check's helpers alone. The decide-tests job, where npm ci, actionlint, the
+# tests and the full checklist (which executes this repository's generator for CL1 and CL2) run,
+# names no secret at all. It waits on the keyed job and always runs, even when the run is
+# cancelled, and its first step fails unless that job passed, so the required check is never
+# skipped (a skipped required check reads as passed) and never green without the keyed reads.
 #
-# Before the tests it runs the leak check (./leak-check, the change's own copy) over every tracked
-# file and every branch, tag and pull request ref, so the required check refuses a change that adds
-# a private name and carries the leak check's notice. The checkout brings every branch and tag
-# (fetch-depth: 0); the check fetches the pull request refs itself, reading the public remote
-# with no credential kept. Its list is keyed, so the step is handed the organisation secret
-# LEAK_CHECK_KEY, set both as an Actions secret and as a Dependabot secret, since Dependabot's pull
-# requests are handed only Dependabot secrets. GitHub hands no secret to a pull request from a
-# fork, so there the check reads red by design and says why, until a maintainer runs it again from
-# a branch. The secret reaches the pull request's own copy of the action, so anyone with write
-# access could send it elsewhere; that is accepted, because only trusted writers can push here.
+# In the keyed job, the checkout brings every branch and tag (fetch-depth: 0). The leak check
+# (./leak-check, the change's own copy) reads every tracked file and every branch, tag and pull
+# request ref for private names, fetching the pull request refs itself from the public remote with
+# no credential kept, and carries its notice. The internal-names read (scripts/internal-names.mjs)
+# refuses a phrase held in scripts/internal-names.json in any tracked file, and a workflow file name
+# or a setting prefix in the comments of this workflow and of scripts/actionlint.mjs. The
+# checklist's keyed mode reads CL3, R8 and DA3: every tracked path, the README and AGENTS.md against
+# the keyed machinery phrases, and hands what it read of each on as the job's output checklist.
+# The key is set both as an Actions secret and as a Dependabot secret, since Dependabot's pull
+# requests are handed only Dependabot secrets. GitHub hands no secret to a
+# pull request from a fork, so there each keyed read is red by design and says why, until a
+# maintainer runs it again from a branch. The key reaches the pull request's own copy of these
+# readers, so anyone with write access could send it elsewhere; that is accepted, because only
+# trusted writers can push here.
 #
-# Before the tests it reads this repository for the organisation's internal names
-# (scripts/internal-names.mjs): a phrase held in scripts/internal-names.json in any tracked file, and
-# a workflow file name or a setting prefix in the comments of this workflow and of
-# scripts/actionlint.mjs. That list is keyed as the leak check's is, so the step is handed the same
-# key, and a fork's pull request, handed no secret, reads red there too.
-#
-# Before the tests it reads this repository against the public repository checklist (./checklist,
-# the change's own copy), so a required checklist item that fails refuses the change, and the log
-# prints "checklist: N of M".
-#
-# Before the tests it also lints every workflow with actionlint (scripts/actionlint.mjs), which
-# downloads a pinned release and refuses one whose SHA-256 is not the one written in the script.
+# The decide-tests job runs on GitHub's ubuntu-latest. It asks setup-node for Node 24, then
+# installs the one package the tests read, the YAML reader they read workflows with, pinned in
+# package-lock.json, with npm ci --ignore-scripts, so no package's install script runs. It lints
+# every workflow with actionlint (scripts/actionlint.mjs), which downloads a pinned release and
+# refuses one whose SHA-256 is not the one written in the script. The tests run with Node's coverage
+# on, printing to the log and writing a JUnit and an LCOV report into $RUNNER_TEMP/test-reports/node
+# (a test's child node processes count toward the coverage). Then it reads this repository against
+# the public repository checklist (./checklist, the change's own copy) in its full mode, handed that
+# reports folder, the keyed job's result and what its keyed mode read: every test file has to have
+# run, every runtime file named in .github/checklist-inventory.json has to be covered, CL3, R8 and
+# DA3 fail unless the keyed job succeeded and then read as the keyed mode read them, and a required item that fails refuses the change, the log printing
+# "checklist: N of M".
 name: Decide tests
 
 on:
@@ -44,12 +54,14 @@ on:
 permissions: {}
 
 jobs:
-  decide-tests:
-    name: decide-tests
+  keyed:
+    name: keyed
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      checklist: ${{ steps.checklist.outputs.keyed-states }}
     steps:
       - name: Check out this repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,24 +74,58 @@ jobs:
         with:
           key: ${{ secrets.LEAK_CHECK_KEY }}
 
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-
       - name: Read for internal names
         run: node scripts/internal-names.mjs
         env:
           LEAK_CHECK_KEY: ${{ secrets.LEAK_CHECK_KEY }}
 
+      - name: Read every path, the README and AGENTS.md for the keyed machinery phrases
+        id: checklist
+        uses: ./checklist
+        with:
+          mode: keyed
+          leak-check-key: ${{ secrets.LEAK_CHECK_KEY }}
+
+  decide-tests:
+    name: decide-tests
+    needs: keyed
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Fail unless the keyed reads passed
+        if: needs.keyed.result != 'success'
+        run: |
+          echo "::error title=Decide tests::the keyed reads (job keyed: the leak check, the internal-names read and the checklist's keyed mode) did not pass"
+          exit 1
+
+      - name: Check out this repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
       - name: Install the pinned YAML reader
         run: npm ci --ignore-scripts
-
-      - name: Read this repository against the public repository checklist
-        uses: ./checklist
 
       - name: Lint every workflow with the pinned actionlint
         run: node scripts/actionlint.mjs
 
-      - name: Run the tests
-        run: node --test test/*.test.mjs
+      - name: Run the tests, writing their reports
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-reports/node"
+          node --test --experimental-test-coverage --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination="$RUNNER_TEMP/test-reports/node/junit.xml" --test-reporter=lcov --test-reporter-destination="$RUNNER_TEMP/test-reports/node/lcov.info" test/*.test.mjs
+
+      - name: Read this repository against the public repository checklist
+        uses: ./checklist
+        with:
+          reports: ${{ runner.temp }}/test-reports
+          keyed-result: ${{ needs.keyed.result }}
+          keyed-states: ${{ needs.keyed.outputs.checklist }}

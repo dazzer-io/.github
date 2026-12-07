@@ -1,0 +1,25 @@
+# Scorecard gate: reads the JSON results ossf/scorecard-action wrote (results_format: json) and
+# fails the step only on the four Scorecard checks every public repository is held to:
+# Security-Policy, Token-Permissions, Pinned-Dependencies and Dangerous-Workflow, naming each. A
+# check the results hold no score for, or score -1 (inconclusive), is named unread and fails too.
+# Any other Scorecard check fails nothing. It reads JSON rather than SARIF, since SARIF records only
+# a check under its policy, so a check Scorecard could not run would read as passing there. A
+# caller that also uploads to code scanning runs Scorecard a second time for the SARIF. It runs
+# after the Scorecard step, with no continue-on-error. It reads the one file alone: no network, no
+# grant, no secret. It runs gate.mjs with the runner's own Node, and needs no package.
+name: Scorecard gate
+description: Fails on the Security-Policy, Token-Permissions, Pinned-Dependencies and Dangerous-Workflow checks of Scorecard's JSON results, an inconclusive one included, and on none other.
+inputs:
+  json:
+    description: The JSON file ossf/scorecard-action wrote with results_format json (its results_file).
+    required: false
+    default: results.json
+runs:
+  using: composite
+  steps:
+    - name: Read the four Scorecard checks
+      shell: bash
+      env:
+        GATE_ACTION: ${{ github.action_path }}
+        GATE_JSON: ${{ inputs.json }}
+      run: node "$GATE_ACTION/gate.mjs" --json "$GATE_JSON"

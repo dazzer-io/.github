@@ -6,7 +6,9 @@ updates:
   - package-ecosystem: github-actions
     directories:
       - "/"
+      - "/checklist"
       - "/leak-check"
+      - "/scorecard-gate"
     schedule:
       interval: weekly
     cooldown:

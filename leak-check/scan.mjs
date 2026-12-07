@@ -12,9 +12,16 @@
 // repeats a name it found: a finding is told by file, line, kind and the one-way hash it matched,
 // and a path or ref holding a name is printed with that segment "[hidden]".
 //
+// With --history it also reads every blob reachable from what is served (readHistory): HEAD, the
+// remote branches, the tags and the branches and tags fetched from --refs, never a pull request ref
+// or a local-only branch; with the list and
+// with personal(), the detectors that need no list (a member-id field, an email address, a phone
+// number); a finding there is named by commit, path and line and refuses the run unless known.json
+// accepts it by commit and path, and a shallow clone refuses it, naming fetch-depth: 0.
+//
 // From the command line:
 //   node leak-check/scan.mjs --hashes <hashes.json> [--known <known.json>] [--repository <owner/name>]
-//                            [--owner <owner>] [--root <folder>] [--refs <remote>] [<file>...]
+//                            [--owner <owner>] [--root <folder>] [--refs <remote>] [--history] [<file>...]
 // The list is keyed: the key is read from the environment, LEAK_CHECK_KEY, never from an argument.
 // With no files named it reads every file git tracks under --root. It exits 1 on a refused hash
 // list or known-findings list, on a new finding in the files or their names, on a file it could
@@ -30,8 +37,11 @@ import { KINDS, loadList, normalise, oneWay, spaced } from './hashes.mjs';
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const LOSSY = ['utf-8', 'utf-16le', 'utf-16be'].map((e) => new TextDecoder(e));
 const HASH = /^[0-9a-f]{64}$/;
+const COMMIT = /^[0-9a-f]{7,40}$/;
 export const KNOWN_REFUSAL = 'no known-findings list';
-export const WHAT = { repositories: 'a private repository name', people: 'a private person\'s name', addresses: 'a private address' };
+// The kinds personal() finds with no list: they carry no hash, and known.json accepts them by path and kind.
+export const PERSONAL = { 'member-ids': 'a member-id field', emails: 'an email address', phones: 'a phone number' };
+export const WHAT = { repositories: 'a private repository name', people: 'a private person\'s name', addresses: 'a private address', ...PERSONAL };
 
 // The texts to match in `bytes`: { texts, bytes }. UTF-8 text with no NUL is one text; anything
 // else (UTF-16 with or without a byte-order mark, a stray Windows-1252 byte, a NUL, an image) is
@@ -100,8 +110,14 @@ const parents = (host) => { const l = host.split('.'); return l.slice(0, -1).map
 // whole path and each of its segments, a segment also with its - _ . read as spaces, as
 // [{ path, line: 0, kind, hash, in: 'name' }].
 // match.hide(path) gives the path to print: each segment a private name touches is "[hidden]".
-export function matcher(list, { roles = [], owner = 'dazzer-io' } = {}) {
+// phrases, a caller's own keyed list, adds two kinds: phrases.words, each a run of one to three words
+// (split on Unicode letters and digits, so - _ . and spaces all separate them) joined by one space,
+// and phrases.prefixes, each a word's part up to and including an underscore. A word of more than
+// three letters ending in one s, not ss, is read without it, as such a list is made, so a plural
+// matches its singular.
+export function matcher(list, { roles = [], owner = 'dazzer-io', phrases = {} } = {}) {
   const { key } = list;
+  const sets = { ...list, phrases: phrases.words, prefixes: phrases.prefixes };
   const roleSet = new Set(roles.map((r) => r.trim().toLowerCase()));
   const hashOf = new Map();
   const hash = (s) => { let h = hashOf.get(s); if (h === undefined) { h = oneWay(s, key); hashOf.set(s, h); } return h; };
@@ -109,7 +125,7 @@ export function matcher(list, { roles = [], owner = 'dazzer-io' } = {}) {
   // Every hit in normalised text, as { kind, hash, start, end }.
   const hits = (text) => {
     const out = [];
-    const add = (kind, h, start, end) => { if (list[kind]?.has(h)) out.push({ kind, hash: h, start, end }); };
+    const add = (kind, h, start, end) => { if (sets[kind]?.has(h)) out.push({ kind, hash: h, start, end }); };
     if (list.repositories?.size) {
       for (const m of text.matchAll(ownerAt)) add('repositories', hash(m[1].replace(/\.git$/i, '').replace(/\.+$/, '')), m.index, m.index + m[0].length);
       for (const m of text.matchAll(/[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)+/g)) {
@@ -144,6 +160,21 @@ export function matcher(list, { roles = [], owner = 'dazzer-io' } = {}) {
         else byDomain(m[1], m.index, m.index + m[0].length);
       }
       for (const m of text.matchAll(HOST)) byDomain(m[0], m.index, m.index + m[0].length);
+    }
+    if (sets.phrases?.size) {
+      const words = [...text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)].map((m) => {
+        const w = m[0].toLowerCase();
+        return { word: w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w, index: m.index, end: m.index + m[0].length };
+      });
+      words.forEach((w, i) => {
+        for (let n = 1; n <= 3 && i + n <= words.length; n += 1) add('phrases', hash(words.slice(i, i + n).map((x) => x.word).join(' ')), w.index, words[i + n - 1].end);
+      });
+    }
+    if (sets.prefixes?.size) {
+      for (const m of text.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)) {
+        const w = m[0].toLowerCase();
+        for (let at = w.indexOf('_'); at !== -1; at = w.indexOf('_', at + 1)) add('prefixes', hash(w.slice(0, at + 1)), m.index, m.index + m[0].length);
+      }
     }
     return out;
   };
@@ -190,11 +221,46 @@ export function matcher(list, { roles = [], owner = 'dazzer-io' } = {}) {
   return match;
 }
 
+// ---------- personal data, with no list ----------
+
+// A key ending member_id or MemberId holding a whole number, as JSON, YAML, JavaScript or SQL write it.
+const MEMBER_ID = /\b\w*?member_?id["'`]?\s*[:=]\s*["']?\d+(?![\d.])/gi;
+// An international number (+ and a country code, 9 to 15 digits in all) or a North American one
+// written with its area code in brackets; a + inside base64 or a word is not a number's start.
+const PHONE = /(?<![\w+/=.-])\+\d{1,3}(?:[ .-]?\(?\d{1,4}\)?){2,5}(?!\w)|(?<![\w)])\(\d{3}\) ?\d{3}-\d{4}(?!\w)/g;
+const RESERVED = /(?:^|\.)(?:example\.(?:com|org|net)|users\.noreply\.github\.com)$|\.(?:example|invalid|test|localhost)$/;
+const KNOWN_FILE = fileURLToPath(new URL('known.json', import.meta.url));
+let knownBeside;
+
+// The personal data in raw with no list to match: a member-id field, an email address and a phone
+// number, as [{ path, line, kind }], never the text. An address at a reserved domain, a GitHub
+// no-reply address or a role address known.json lists passes, and so does a finding known.json
+// accepts by path and kind with no commit, naming this repository or none, as classify reads it.
+// known is loadKnown's answer, known.json beside this file when none is given.
+export function personal(raw, filePath, { known, repository } = {}) {
+  if (!known) known = (knownBeside ??= loadKnown(KNOWN_FILE));
+  const roles = new Set(known.roles.map((r) => r.trim().toLowerCase()));
+  const accepted = new Set(known.findings.filter((k) => k.commit === undefined && k.path === filePath && (k.repository === undefined || k.repository === repository)).map((k) => k.kind));
+  const starts = lineStarts(raw);
+  const found = new Map();
+  const add = (kind, index) => {
+    if (accepted.has(kind)) return;
+    const line = lineAt(starts, index);
+    found.set(`${line}:${kind}`, { path: filePath, line, kind });
+  };
+  for (const m of raw.matchAll(MEMBER_ID)) add('member-ids', m.index);
+  for (const m of raw.matchAll(EMAIL)) if (!RESERVED.test(m[1].toLowerCase()) && !roles.has(m[0].toLowerCase())) add('emails', m.index);
+  for (const m of raw.matchAll(PHONE)) { const n = m[0].replace(/\D/g, '').length; if (n >= 9 && n <= 15) add('phones', m.index); }
+  return [...found.values()].sort((a, b) => a.line - b.line);
+}
+
 // ---------- what is already known ----------
 
 // Reads known.json: { roles, findings } where roles are the role addresses that are never findings
-// and findings the accepted ones, each { repository?, path, kind, hash }. Throws, saying
-// KNOWN_REFUSAL and naming a bad entry by place, otherwise.
+// and findings the accepted ones, each { repository?, path, kind, hash }; a kind personal() finds
+// carries no hash, and an entry naming a commit accepts the history findings at that commit and
+// path, of its kind and hash when it names them. Throws, saying KNOWN_REFUSAL and naming a bad entry
+// by place, otherwise.
 export function loadKnown(file) {
   const refuse = (why) => { throw new Error(`${KNOWN_REFUSAL}: ${why}`); };
   let known;
@@ -209,8 +275,11 @@ export function loadKnown(file) {
   else findings.forEach((f, i) => {
     if (f === null || typeof f !== 'object') { bad.push(`findings[${i}] is not an object`); return; }
     if (typeof f.path !== 'string' || !f.path) bad.push(`findings[${i}] names no path`);
-    if (!KINDS.includes(f.kind)) bad.push(`findings[${i}] names no kind of ${KINDS.join(', ')}`);
-    if (typeof f.hash !== 'string' || !HASH.test(f.hash)) bad.push(`findings[${i}] holds no 64-character hex hash`);
+    const kinds = [...KINDS, ...Object.keys(PERSONAL)];
+    const byCommit = f.commit !== undefined;
+    if (byCommit && (typeof f.commit !== 'string' || !COMMIT.test(f.commit))) bad.push(`findings[${i}] names no commit of 7 to 40 hex characters`);
+    if ((!byCommit || f.kind !== undefined) && !kinds.includes(f.kind)) bad.push(`findings[${i}] names no kind of ${kinds.join(', ')}`);
+    if (((!byCommit && KINDS.includes(f.kind)) || f.hash !== undefined) && (typeof f.hash !== 'string' || !HASH.test(f.hash))) bad.push(`findings[${i}] holds no 64-character hex hash`);
     if (f.repository !== undefined && typeof f.repository !== 'string') bad.push(`findings[${i}] names no repository`);
     if (f.in !== undefined && f.in !== 'name') bad.push(`findings[${i}] is in something other than "name"`);
   });
@@ -222,10 +291,24 @@ export function loadKnown(file) {
 // path, kind and hash, and either names this repository or none. A finding in a file or folder
 // name is accepted only by an entry saying "in": "name".
 export function classify(findings, known, repository) {
-  const accepted = new Set(known.findings.filter((k) => k.repository === undefined || k.repository === repository).map((k) => `${k.path}\n${k.kind}\n${k.hash}\n${k.in ?? ''}`));
+  const accepted = new Set(known.findings.filter((k) => k.commit === undefined && (k.repository === undefined || k.repository === repository)).map((k) => `${k.path}\n${k.kind}\n${k.hash}\n${k.in ?? ''}`));
   const fresh = [];
   const old = [];
   for (const f of findings) (accepted.has(`${f.path}\n${f.kind}\n${f.hash}\n${f.in ?? ''}`) ? old : fresh).push(f);
+  return { fresh, known: old };
+}
+
+// The same split for history findings, each { commit, path, kind, hash? }: one is known when an
+// entry names its commit (or the start of it) and path, of this repository or none, and its kind
+// and hash when the entry names them.
+export function classifyHistory(findings, known, repository) {
+  const entries = known.findings.filter((k) => k.commit !== undefined && (k.repository === undefined || k.repository === repository));
+  const fresh = [];
+  const old = [];
+  for (const f of findings) {
+    const ok = entries.some((k) => f.commit.startsWith(k.commit) && k.path === f.path && (k.kind === undefined || k.kind === f.kind) && (k.hash === undefined || k.hash === f.hash));
+    (ok ? old : fresh).push(f);
+  }
   return { fresh, known: old };
 }
 
@@ -291,14 +374,18 @@ export function readBatch(out) {
   return texts;
 }
 
-// The refs `remote` serves, fetched at their tips under refs/leak-check/: { refs, serve } for
-// readRefs. Throws when the remote cannot be listed. A ref the fetch did not bring is unknown.
+// The refs `remote` serves, fetched under refs/leak-check/: { refs, serve } for readRefs. Throws
+// when the remote cannot be listed. A ref the fetch did not bring is unknown. A complete checkout
+// is fetched whole, so it stays complete and readHistory reads the served refs after; only one
+// already shallow, whose history is not read, is fetched one commit deep.
 export function remoteRefs(root, remote) {
   const refs = git(root, ['ls-remote', remote]).split('\n').map((l) => l.split('\t')[1]).filter((r) => r && SERVED.test(r) && !r.endsWith('^{}'));
   let fetchError = null;
   if (refs.length) {
     try {
-      git(root, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--depth=1', remote,
+      const depth = git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true' ? ['--depth=1'] : [];
+      // --prune drops a ref under refs/leak-check/ the remote no longer serves, so it is not read as served.
+      git(root, ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', '--prune', ...depth, remote,
         `+refs/heads/*:${LOCAL}heads/*`, `+refs/tags/*:${LOCAL}tags/*`, `+refs/pull/*:${LOCAL}pull/*`]);
     } catch (e) { fetchError = e.message; }
   }
@@ -319,36 +406,79 @@ export function remoteRefs(root, remote) {
   return { refs, serve };
 }
 
+// ---------- history ----------
+
+export const SHALLOW = 'the checkout is shallow, so its history cannot be read: check it out with fetch-depth: 0';
+
+// What history is: HEAD, the remote branches, the tags and the branches and tags remoteRefs
+// fetched. Never --all, so a local-only branch in a shared clone, never served, is not read as
+// history; and never a pull request ref, which anyone may open and neither a change nor the owner
+// can remove, so its tip is read as a ref finding that fails nothing.
+// --ignore-missing lets a repository with no commit yet, whose HEAD names nothing, read no history.
+const SERVED_HISTORY = ['--ignore-missing', 'HEAD', '--remotes', '--tags', `--glob=${LOCAL}heads/*`, `--glob=${LOCAL}tags/*`];
+
+// Every distinct blob reachable from SERVED_HISTORY (git rev-list --objects), read through
+// readBatch as a served ref's tip is: [{ blob, path, texts }], texts null for a blob git could not
+// give. So text added only in a merge's resolution, which git log -p leaves out, is read, and so is
+// a blob held as UTF-16 or other bytes. Each blob is named by the first path it was reached at.
+// Throws SHALLOW on a shallow clone, whose history is cut.
+export function readHistory(root) {
+  if (git(root, ['rev-parse', '--is-shallow-repository']).trim() === 'true') throw new Error(SHALLOW);
+  const at = new Map();
+  for (const line of git(root, ['rev-list', ...SERVED_HISTORY, '--objects', '--filter=object:type=blob']).split('\n')) {
+    const space = line.indexOf(' ');
+    if (space > 0 && !at.has(line.slice(0, space))) at.set(line.slice(0, space), line.slice(space + 1));
+  }
+  // The filter keeps an annotated tag's own object, named by its tag; a tag message is not a file.
+  const types = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${[...at.keys()].join('\n')}\n`).toString().split('\n');
+  for (const t of types) { const [id, type] = t.split(' '); if (type && type !== 'blob') at.delete(id); }
+  if (!at.size) return [];
+  const texts = readBatch(git(root, ['cat-file', '--batch'], `${[...at.keys()].join('\n')}\n`));
+  return [...at].map(([blob, p]) => ({ blob, path: p, texts: texts.get(blob) ?? null }));
+}
+
+// The commit that brought a blob: the oldest one whose diff against a parent adds it, merges read
+// against each parent (git log -m --find-object over SERVED_HISTORY), or null when none does.
+export function commitOf(root, blob) {
+  return git(root, ['log', ...SERVED_HISTORY, '-m', '--reverse', `--find-object=${blob}`, '--diff-filter=AMRC', '--format=%H']).split('\n').find(Boolean) ?? null;
+}
+
 // ---------- the reading ----------
 
 // The one notice a run records: its counts, and what it could not read when there is any.
 // refs is null when the remote could not be listed at all, and undefined when no remote was named.
-export function notice({ files, fresh, known, refs }) {
+// history is undefined when it was not asked for, and then the notice says nothing of it.
+export function notice({ files, fresh, known, refs, history }) {
   const head = files.read.length
     ? `files: ${files.read.length} read, ${fresh.length} new findings, ${known.length} known`
     : `files: read nothing, ${fresh.length} new findings, ${known.length} known`;
-  if (refs === undefined) return `${head}; refs: not read, no remote was named${files.unread.length ? `; not read: ${files.unread.length} files` : ''}`;
-  if (refs === null) return `${head}; refs: unknown, the remote could not be listed; not read: ${files.unread.length} files`;
+  const past = history === undefined ? ''
+    : history.error ? '; history: unknown, it could not be read'
+      : `; history: ${history.blobs} blobs read, ${history.fresh.length} new findings, ${history.known.length} known${history.unread ? `, ${history.unread} blobs not read` : ''}`;
+  if (refs === undefined) return `${head}; refs: not read, no remote was named${files.unread.length ? `; not read: ${files.unread.length} files` : ''}${past}`;
+  if (refs === null) return `${head}; refs: unknown, the remote could not be listed; not read: ${files.unread.length} files${past}`;
   const read = refs.filter((r) => r.state === 'read');
   const onPulls = read.filter((r) => r.ref.startsWith('refs/pull/')).reduce((n, r) => n + r.findings, 0);
   const onBranches = read.filter((r) => !r.ref.startsWith('refs/pull/')).reduce((n, r) => n + r.findings, 0);
   const unknown = refs.length - read.length;
   const tail = files.unread.length || unknown ? `; not read: ${files.unread.length} files, ${unknown} refs` : '';
-  return `${head}; refs: ${read.length} read, ${onBranches} findings on branches and tags, ${onPulls} on pull request refs${tail}`;
+  return `${head}; refs: ${read.length} read, ${onBranches} findings on branches and tags, ${onPulls} on pull request refs${tail}${past}`;
 }
 
 // A workflow command's property or message, escaped as GitHub reads them.
 const data = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 const prop = (s) => data(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
-const said = (f) => `${WHAT[f.kind]} (one-way hash ${f.hash})`;
+const said = (f) => (f.hash ? `${WHAT[f.kind]} (one-way hash ${f.hash})` : WHAT[f.kind]);
 
 // What a run prints and exits with: { code, lines }. main prints these lines and returns this code,
 // and nothing else decides it. A new finding in the files or their names, a file it could not
 // open, or a run that read no file at all exits 1; findings on refs and refs it could not read are
-// named and counted but refuse nothing. Every path and ref is printed through hide, so a private
-// name in it is not repeated, and escaped as a workflow command's message, so a name holding a line
-// break cannot start a command of its own in the log.
-export function verdict({ files, fresh, known, refs, hide = (p) => p }) {
+// named and counted but refuse nothing. A new history finding, a blob it could not read or a
+// history it could not read at all exits 1 too, since the history ships with every clone. Every
+// path and ref is printed through hide, so a private name in it is not repeated, and escaped as a
+// workflow command's message, so a name holding a line break cannot start a command of its own in
+// the log.
+export function verdict({ files, fresh, known, refs, history, hide = (p) => p }) {
   const lines = [];
   const where = (f) => (f.in === 'name' ? `${data(hide(f.path))} (file or folder name)` : `${data(hide(f.path))}:${f.line}`);
   for (const f of fresh) {
@@ -370,8 +500,12 @@ export function verdict({ files, fresh, known, refs, hide = (p) => p }) {
     }
     for (const f of r.found) lines.push(`${ref}: ${f.in === 'ref name' ? 'ref name' : where(f)} ${said(f)}`);
   }
-  lines.push(`::notice title=Leak check::${data(notice({ files, fresh, known, refs }))}`);
-  return { code: fresh.length || files.unread.length || !files.read.length ? 1 : 0, lines };
+  if (history?.error) lines.push(`::error title=Leak check::${data(`could not read the history: ${history.error}`)}`);
+  for (const f of history?.fresh ?? []) lines.push(`::error title=Leak finding::${data(`history: commit ${f.commit || 'unknown'}, ${where(f)}: ${said(f)}, not in known.json`)}`);
+  for (const f of history?.known ?? []) lines.push(`known in history: commit ${f.commit}, ${where(f)} ${said(f)}`);
+  lines.push(`::notice title=Leak check::${data(notice({ files, fresh, known, refs, history }))}`);
+  const past = history !== undefined && (history.error || history.fresh.length || history.unread);
+  return { code: fresh.length || files.unread.length || !files.read.length || past ? 1 : 0, lines };
 }
 
 // The run itself. It prints nothing: each line goes to say(line, toError), and once the list is
@@ -383,6 +517,7 @@ async function run(argv, say, setHide) {
   while (args.length) {
     const a = args.shift();
     if (['--hashes', '--known', '--repository', '--owner', '--root', '--refs'].includes(a)) opt[a.slice(2)] = args.shift();
+    else if (a === '--history') opt.history = true;
     else paths.push(a);
   }
   let list;
@@ -416,7 +551,28 @@ async function run(argv, say, setHide) {
     }
   }
 
-  const { code, lines } = verdict({ files, fresh: split.fresh, known: split.known, refs, hide: match.hide });
+  // History is read after the refs are fetched, so it holds the branches and tags the remote serves.
+  let history;
+  if (opt.history) {
+    try {
+      const blobs = readHistory(opt.root);
+      const found = [];
+      for (const b of blobs) {
+        if (!b.texts) continue;
+        const hits = [
+          ...matchTexts(match, b.texts, b.path),
+          ...matchTexts((t, p) => personal(t, p, { known, repository: opt.repository }), b.texts, b.path),
+          ...match.names(b.path),
+        ];
+        if (hits.length) { const commit = commitOf(opt.root, b.blob); found.push(...hits.map((h) => ({ ...h, commit }))); }
+      }
+      history = { blobs: blobs.length, unread: blobs.filter((b) => !b.texts).length, ...classifyHistory(found.map((f) => ({ ...f, commit: f.commit ?? '' })), known, opt.repository) };
+    } catch (e) {
+      history = { error: e.message === SHALLOW ? SHALLOW : 'git failed', fresh: [], known: [] };
+    }
+  }
+
+  const { code, lines } = verdict({ files, fresh: split.fresh, known: split.known, refs, history, hide: match.hide });
   for (const line of lines) say(line);
   return code;
 }

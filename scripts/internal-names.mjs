@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reads this repository for the organisation's internal names: a machinery phrase in any file git
-// tracks, and a workflow file name or a setting prefix in the comments of
+// tracks or in its file and folder names, and a workflow file name or a setting prefix in the comments of
 // .github/workflows/decide-tests.yml and scripts/actionlint.mjs. The workflow file names and the
 // prefixes are also this repository's own shared workflows and the settings their callers set, so
 // only those comments, which explain the check to a reader, are read for them.
@@ -9,26 +9,26 @@
 //
 // The list (scripts/internal-names.json unless --list names another) is keyed as the leak check's
 // name list is (leak-check/hashes.mjs): { keyCheck, machinery, workflowFiles, prefixes }, each entry
-// the HMAC-SHA256, under the organisation secret LEAK_CHECK_KEY, of a phrase as wordsOf joins it
-// (a prefix as written, lower-case, ending in its underscore), so without the key nobody can confirm
-// a guessed phrase from it. The key is read from the environment, never from an argument. It stops
+// the HMAC-SHA256, under the organisation secret LEAK_CHECK_KEY, of a phrase as the leak check's
+// matcher joins its words (leak-check/scan.mjs, its phrases option: lower-case, one space between
+// words, a plural s dropped; a prefix as written, lower-case, ending in its underscore), so without
+// the key nobody can confirm a guessed phrase from it. Text and paths are read through that matcher,
+// so a phrase in fullwidth letters or split by a zero-width character is read as the phrase. The key is read from the environment, never from an argument. It stops
 // red saying "no key" with no key, "the key does not match the list" under another key, and on a
 // list carrying any other field, a salt, an entry that is not 64 hex characters or an empty list.
-// A finding is named by file and hash, never by the phrase, and exits 1.
+// A finding is named by file and hash, never by the phrase, and exits 1; a file whose path carries a
+// phrase is printed with that segment "[hidden]".
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keyCheck, oneWay } from '../leak-check/hashes.mjs';
+import { keyCheck } from '../leak-check/hashes.mjs';
+import { matcher, matchTexts, readFiles } from '../leak-check/scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LISTS = ['machinery', 'workflowFiles', 'prefixes'];
 const HASH = /^[0-9a-f]{64}$/;
 const COMMENTED = [['.github/workflows/decide-tests.yml', /^\s*#\s?/], ['scripts/actionlint.mjs', /^\s*\/\/\s?/]];
-
-// Words as a phrase is held: lower-case, split at anything that is not a letter or digit (so a
-// hyphen, underscore or dot separates words), each with a trailing plural s removed.
-export const wordsOf = (text) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w));
 
 // The comment text alone, its lines joined, so a phrase broken across two lines is still read.
 const commentsOf = (text, mark) => text.split('\n').filter((l) => mark.test(l)).map((l) => l.replace(mark, '')).join(' ');
@@ -55,21 +55,8 @@ export function loadNames(file, key) {
   return Object.fromEntries(LISTS.map((name) => [name, new Set(list[name])]));
 }
 
-// Every internal name in text, as its keyed hash: each run of one to three words (phrases), and
-// each word's part up to and including each underscore (prefixes).
-export function internalIn(text, key, phrases, prefixes) {
-  const found = new Set();
-  const words = wordsOf(text);
-  words.forEach((_, i) => {
-    for (let n = 1; n <= 3 && i + n <= words.length; n += 1) { const h = oneWay(words.slice(i, i + n).join(' '), key); if (phrases.has(h)) found.add(h); }
-  });
-  if (prefixes.size) {
-    for (const w of text.toLowerCase().split(/[^a-z0-9_]+/)) {
-      for (let at = w.indexOf('_'); at !== -1; at = w.indexOf('_', at + 1)) { const h = oneWay(w.slice(0, at + 1), key); if (prefixes.has(h)) found.add(h); }
-    }
-  }
-  return [...found];
-}
+// The keyed hashes of the findings in texts, each once.
+const hashesIn = (match, texts, f) => [...new Set(matchTexts(match, texts, f).map((x) => x.hash))];
 
 export function main(argv, { env = process.env, out = console.log, err = console.error } = {}) {
   const args = [...argv];
@@ -88,14 +75,23 @@ export function main(argv, { env = process.env, out = console.log, err = console
     if (listed.status !== 0) throw new Error(`git could not list the tracked files: ${listed.stderr || listed.error?.message}`);
     const files = listed.stdout.split('\0').filter((f) => f && existsSync(path.join(root, f)));
     if (!files.length) throw new Error('git lists no tracked file to read: a read of nothing is never clean');
+    // The workflow file names are this repository's own files, so paths and text are read for
+    // machinery alone; the comments for every list.
+    const machinery = matcher({ key }, { phrases: { words: names.machinery } });
+    const commented = matcher({ key }, { phrases: { words: new Set([...names.machinery, ...names.workflowFiles]), prefixes: names.prefixes } });
+    const { read, unread } = readFiles(root, files);
+    if (unread.length) throw new Error(`could not read ${unread.map((u) => `${machinery.hide(u.path)} (${u.why})`).join(', ')}`);
     const findings = [];
-    for (const f of files) for (const h of internalIn(readFileSync(path.join(root, f), 'utf8'), key, names.machinery, new Set())) findings.push(`${f}: a machinery phrase (hash ${h})`);
-    const phrases = new Set([...names.machinery, ...names.workflowFiles]);
+    for (const f of read) {
+      const shown = machinery.hide(f.path);
+      for (const { hash } of machinery.names(f.path)) findings.push(`${shown}: a machinery phrase in its file or folder name (hash ${hash})`);
+      for (const h of hashesIn(machinery, f.texts, f.path)) findings.push(`${shown}: a machinery phrase (hash ${h})`);
+    }
     for (const [f, mark] of COMMENTED) {
       if (!existsSync(path.join(root, f))) throw new Error(`could not read ${f}, whose comments are read`);
       const comments = commentsOf(readFileSync(path.join(root, f), 'utf8'), mark);
       if (!comments.trim()) throw new Error(`${f} carries no comment to read`);
-      for (const h of internalIn(comments, key, phrases, names.prefixes)) findings.push(`${f}: an internal name in its comments (hash ${h})`);
+      for (const h of hashesIn(commented, [comments], f)) findings.push(`${f}: an internal name in its comments (hash ${h})`);
     }
     if (findings.length) {
       err(`internal-names: ${findings.length} finding(s), each named by file and keyed hash:\n${findings.join('\n')}`);

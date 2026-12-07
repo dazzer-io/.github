@@ -1,0 +1,15 @@
+{
+  "tests": ["test/*.test.mjs"],
+  "runtime": [
+    {"glob": "checklist/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "codeql/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "engineer-review/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "leak-check/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "scorecard-gate/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "scripts/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "security-scan/*.mjs", "report": "lcov", "runner": "node --test"}
+  ],
+  "outside": [
+    {"glob": "scripts/actionlint.mjs", "reason": "the lint step of decide-tests runs it on every pull request; it downloads actionlint, so no test runs it"}
+  ]
+}

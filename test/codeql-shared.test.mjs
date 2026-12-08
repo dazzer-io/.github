@@ -13,11 +13,15 @@
 //     secrets: key, a secrets. or secrets[ read and the whole context (toJSON(secrets)) are all
 //     refused, a line starting with # inside a | or > block among the lines read, since GitHub
 //     evaluates an expression there;
-//   - it reads two settings, SCAN_RUNNER_8 and SCAN_RUNNER_2, as the analysis job's machine and
-//     nowhere else, written exactly SCAN below: javascript-typescript on the 8-core scan set, every
-//     other language on the 2-core set, an empty SCAN_RUNNER_8 falling through to the 2-core set
-//     and both empty keeping it on GitHub's computers; machineFor evaluates it for every language
-//     and every setting left empty. A called workflow reads its caller's variables (docs.github.com,
+//   - it reads four settings, SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and
+//     SCAN_RUNNER_2, as the analysis job's machine and nowhere else, written exactly SCAN below:
+//     javascript-typescript on the 8-core scan set, every other language on the 2-core set, a
+//     merge-queue run (merge_group) on the queue's set of that size first, an empty queue setting
+//     falling through to today's machine, an empty SCAN_RUNNER_8 falling through to the 2-core set
+//     and all empty keeping it on GitHub's computers; machineFor evaluates it for every language,
+//     both kinds of run and every setting left empty. A test below reads this file
+//     and the shared security scan and refuses any runs-on a merge_group run reaches that reads a
+//     SCAN_RUNNER_<N> without SCAN_QUEUE_RUNNER_<N> first. A called workflow reads its caller's variables (docs.github.com,
 //     Variables reference: "For reusable workflows, the variables from the caller workflow's
 //     repository are used."), so the setting resolves as the calling repository sees it;
 //   - its top holds exactly name, on, permissions ({}, no token) and jobs; each job holds exactly
@@ -96,11 +100,16 @@ import { LineCounter, parseDocument, visit } from 'yaml';
 const FILE = fileURLToPath(new URL('../.github/workflows/codeql.yml', import.meta.url));
 const WHERE = '.github/workflows/codeql.yml';
 // The analysis's machine: javascript-typescript on the 8-core scan set, every other language on
-// the 2-core set, and an empty setting falling through to the next, both empty to GitHub's.
-const SCAN = "${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
+// the 2-core set, a merge-queue run on the queue's set first, and an empty setting falling through
+// to the next, all empty to GitHub's. A queue machine is never taken back mid-run, and a failed
+// required check throws the change out of the queue, where a rerun cannot keep it.
+const SCAN = "${{ matrix.language == 'javascript-typescript' && github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_8 || matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
 // The 2-core text every language ran on before; only the javascript analysis moves off it.
 const SCAN_2 = "${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
-const SETTINGS = ['SCAN_RUNNER_8', 'SCAN_RUNNER_2'];
+// The shared security scan's machine, every job: the queue's 2-core set first on merge_group.
+const SCAN_QUEUE_2 = "${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}";
+const SETTINGS = ['SCAN_QUEUE_RUNNER_8', 'SCAN_RUNNER_8', 'SCAN_QUEUE_RUNNER_2', 'SCAN_RUNNER_2'];
+const SETTINGS_SAID = `${SETTINGS.slice(0, -1).join(', ')} and ${SETTINGS.at(-1)}`;
 function escaped(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 const LANGUAGES = '${{ fromJSON(inputs.languages) }}';
 const LANGUAGE = '${{ matrix.language }}';
@@ -379,24 +388,45 @@ function namedIn(expr, list) {
 }
 // The machine a language's analysis gets from a runs-on value, as GitHub evaluates the shapes
 // below (strings compared ignoring case; an empty setting is falsy; && and || give back an
-// operand), with `vars` the settings as the calling repository sees them; null for any other shape.
-// The shapes: ${{ vars.<A> || '<label>' }}, and
-// ${{ matrix.language == '<l>' && vars.<A> || vars.<B> || '<label>' }}.
-function machineFor(expr, language, vars) {
+// operand), with `vars` the settings as the calling repository sees them and `event` the run's
+// github.event_name; null for any other shape.
+// The shapes: ${{ vars.<A> || '<label>' }},
+// ${{ github.event_name == '<e>' && vars.<A> || vars.<B> || '<label>' }},
+// ${{ matrix.language == '<l>' && vars.<A> || vars.<B> || '<label>' }}, and
+// ${{ matrix.language == '<l>' && github.event_name == '<e>' && vars.<A> || matrix.language == '<l>' && vars.<B> || github.event_name == '<e>' && vars.<C> || vars.<D> || '<label>' }}.
+function machineFor(expr, language, vars, event = 'pull_request') {
   const s = typeof expr === 'string' ? expr : '';
+  const is = (a, b) => a.toLowerCase() === b.toLowerCase();
   const one = s.match(/^\$\{\{ vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
   if (one) return vars[one[1]] || one[2];
+  const queue = s.match(/^\$\{\{ github\.event_name == '([^']*)' && vars\.([A-Z0-9_]+) \|\| vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
+  if (queue) return (is(event, queue[1]) && vars[queue[2]]) || vars[queue[3]] || queue[4];
   const pick = s.match(/^\$\{\{ matrix\.language == '([^']*)' && vars\.([A-Z0-9_]+) \|\| vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
-  if (pick) return (language.toLowerCase() === pick[1].toLowerCase() && vars[pick[2]]) || vars[pick[3]] || pick[4];
+  if (pick) return (is(language, pick[1]) && vars[pick[2]]) || vars[pick[3]] || pick[4];
+  const both = s.match(/^\$\{\{ matrix\.language == '([^']*)' && github\.event_name == '([^']*)' && vars\.([A-Z0-9_]+) \|\| matrix\.language == '([^']*)' && vars\.([A-Z0-9_]+) \|\| github\.event_name == '([^']*)' && vars\.([A-Z0-9_]+) \|\| vars\.([A-Z0-9_]+) \|\| '([^']*)' \}\}$/);
+  if (both) {
+    const [, l1, e1, a, l2, b, e2, c, d, label] = both;
+    return (is(language, l1) && is(event, e1) && vars[a]) || (is(language, l2) && vars[b]) || (is(event, e2) && vars[c]) || vars[d] || label;
+  }
   return null;
 }
-// The settings as a calling repository may see them: both set, the 8-core one empty, both empty.
+// The settings as a calling repository may see them, on a pull request and in the merge queue:
+// every one set, the 8-core one empty, a queue one empty, all empty.
 const EIGHT = 'example-scan-8-core';
 const TWO = 'example-scan-2-core';
+const QUEUE_EIGHT = 'example-queue-8-core';
+const QUEUE_TWO = 'example-queue-2-core';
+const ALL_SET = { SCAN_QUEUE_RUNNER_8: QUEUE_EIGHT, SCAN_RUNNER_8: EIGHT, SCAN_QUEUE_RUNNER_2: QUEUE_TWO, SCAN_RUNNER_2: TWO };
+const NONE_SET = { SCAN_QUEUE_RUNNER_8: '', SCAN_RUNNER_8: '', SCAN_QUEUE_RUNNER_2: '', SCAN_RUNNER_2: '' };
+const JS = 'javascript-typescript';
 const SEEN = [
-  { vars: { SCAN_RUNNER_8: EIGHT, SCAN_RUNNER_2: TWO }, want: (l) => (l === 'javascript-typescript' ? EIGHT : TWO), as: 'both settings set' },
-  { vars: { SCAN_RUNNER_8: '', SCAN_RUNNER_2: TWO }, want: () => TWO, as: 'SCAN_RUNNER_8 empty' },
-  { vars: { SCAN_RUNNER_8: '', SCAN_RUNNER_2: '' }, want: () => 'ubuntu-latest', as: 'both settings empty' },
+  { event: 'pull_request', vars: ALL_SET, want: (l) => (l === JS ? EIGHT : TWO), as: 'both settings set' },
+  { event: 'pull_request', vars: { ...ALL_SET, SCAN_RUNNER_8: '' }, want: () => TWO, as: 'SCAN_RUNNER_8 empty' },
+  { event: 'pull_request', vars: NONE_SET, want: () => 'ubuntu-latest', as: 'both settings empty' },
+  { event: 'merge_group', vars: ALL_SET, want: (l) => (l === JS ? QUEUE_EIGHT : QUEUE_TWO), as: 'every setting set in the merge queue' },
+  { event: 'merge_group', vars: { ...ALL_SET, SCAN_QUEUE_RUNNER_8: '' }, want: (l) => (l === JS ? EIGHT : QUEUE_TWO), as: 'SCAN_QUEUE_RUNNER_8 empty in the merge queue' },
+  { event: 'merge_group', vars: { ...ALL_SET, SCAN_QUEUE_RUNNER_8: '', SCAN_QUEUE_RUNNER_2: '' }, want: (l) => (l === JS ? EIGHT : TWO), as: 'both queue settings empty in the merge queue' },
+  { event: 'merge_group', vars: NONE_SET, want: () => 'ubuntu-latest', as: 'every setting empty in the merge queue' },
 ];
 // What the scan must keep scanning, every language the guard takes, each under the security-extended
 // suite: one dropped is the scan narrowed, whatever else the reader says of it.
@@ -424,14 +454,13 @@ function judgeShared(text) {
   let doc, top, live;
   try { ({ doc, top, live } = read(text)); } catch (e) { return [e.message]; }
 
-  // No secret, declared or read; two settings, SCAN_RUNNER_8 and SCAN_RUNNER_2, as the analysis
-  // job's machine alone. A block's body is read whole, its # lines included.
+  // No secret, declared or read; four settings, SETTINGS, as the analysis job's machine alone. A block's body is read whole, its # lines included.
   for (const { n, line, parts } of live) {
     if (parts.some((p) => A_SECRET.test(p.src))) no('a scan free of secrets', `line ${n} reads ${line}, and the shared scan declares no secret and reads none, so a caller never hands one to it`);
   }
   const machine = doc.getIn(['jobs', 'analyze', 'runs-on'], true);
   for (const { n, line, parts } of live) {
-    if (parts.some((p) => A_SETTING.test(p.src) && !(p.node === machine && machine.value === SCAN))) no(`${SETTINGS.join(' and ')} as the only settings it reads`, `line ${n} reads ${line}, and the shared scan reads no setting but ${SETTINGS.join(' and ')}, written ${SCAN} as the analysis job's machine`);
+    if (parts.some((p) => A_SETTING.test(p.src) && !(p.node === machine && machine.value === SCAN))) no(`${SETTINGS_SAID} as the only settings it reads`, `line ${n} reads ${line}, and the shared scan reads no setting but ${SETTINGS_SAID}, written ${SCAN} as the analysis job's machine`);
   }
   // No backslash inside a double-quoted value, where YAML decodes it as an escape (so a secret or a
   // setting could be spelled past the two rules above); a block's body is literal, and not read so.
@@ -473,9 +502,9 @@ function judgeShared(text) {
   // Which machine each language's analysis gets, for every way a caller may see the settings: the
   // javascript analysis on the 8-core set, every other language on the 2-core set, an empty
   // setting falling through.
-  for (const { vars, want, as } of SEEN) {
+  for (const { event, vars, want, as } of SEEN) {
     for (const l of ALLOWED) {
-      const got = machineFor(a['runs-on'], l, vars);
+      const got = machineFor(a['runs-on'], l, vars, event);
       if (got === want(l)) continue;
       if (got === null) { no(`a machine choice this test can read for ${l}`, `runs-on reads ${show(a['runs-on'])}`); break; }
       if (l === 'javascript-typescript' && got === TWO) {
@@ -684,6 +713,60 @@ test('the shared CodeQL scan scans what it says and holds no more than it needs'
   assert.ok(refusals.length === 0, refusals.join('\n'));
 });
 
+// ---- THE QUEUE ROUTE: every scan a merge_group run reaches reads the queue's machine first ----
+const SECURITY_SCAN = '.github/workflows/security-scan.yml';
+const ROUTED = [WHERE, SECURITY_SCAN];
+// Every job's runs-on a merge-queue run reaches (the workflow starts on merge_group, or is called
+// by a workflow that may) reading a SCAN_RUNNER_<N> must read SCAN_QUEUE_RUNNER_<N> on merge_group
+// before it; the shared security scan's jobs read exactly SCAN_QUEUE_2, an empty queue setting
+// falling through to today's machine.
+function judgeQueueRoute(where, text) {
+  const refusals = [];
+  const no = (what, why) => refusals.push(`Could not find ${what} in ${where}: ${why}.`);
+  const doc = parseDocument(text, { schema: 'failsafe' });
+  if (doc.errors.length) return [`Could not find a reading of ${where}: ${doc.errors[0].message.split('\n')[0]}`];
+  const top = doc.toJS() ?? {};
+  const on = top.on;
+  const triggers = typeof on === 'string' ? [on] : Array.isArray(on) ? on : keysOf(on);
+  if (!triggers.some((t) => t === 'merge_group' || t === 'workflow_call')) return refusals;
+  for (const [id, job] of Object.entries(top.jobs ?? {})) {
+    const machine = typeof job?.['runs-on'] === 'string' ? job['runs-on'] : JSON.stringify(job?.['runs-on'] ?? '');
+    for (const [read, n] of machine.matchAll(/vars\.SCAN_RUNNER_(\d+)\b/g)) {
+      const queue = machine.indexOf(`github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_${n}`);
+      if (queue < 0 || queue > machine.indexOf(read)) {
+        no(`SCAN_QUEUE_RUNNER_${n} read first on merge_group by job ${id}'s machine`, `its runs-on reads ${machine}, which a merge-queue run reaches, and a machine taken back mid-run fails a required check, which throws the change out of the queue`);
+      }
+    }
+    if (where !== SECURITY_SCAN || !/\bvars\b/.test(machine)) continue;
+    if (machine !== SCAN_QUEUE_2) no(`${SCAN_QUEUE_2} as job ${id}'s machine`, `its runs-on reads ${machine}`);
+    for (const { event, vars, want, as } of SEEN) {
+      const got = machineFor(machine, 'python', vars, event);
+      if (got !== want('python')) no(`job ${id} on ${want('python')} with ${as}`, `its runs-on reads ${machine}, which gives it ${show(got)}`);
+    }
+  }
+  return refusals;
+}
+const readRouted = (where) => fs.readFileSync(fileURLToPath(new URL(`../${where}`, import.meta.url)), 'utf8');
+
+test('every scan a merge-queue run reaches reads SCAN_QUEUE_RUNNER_<N> first, an empty one falling through to today\'s machine', () => {
+  const refusals = ROUTED.flatMap((where) => judgeQueueRoute(where, readRouted(where)));
+  assert.ok(refusals.length === 0, refusals.join('\n'));
+});
+// Kept cases: each plant into a real file must be refused.
+function plantRoute(name, where, change, says) {
+  test(`kept case, refused: ${name}`, () => {
+    const real = readRouted(where);
+    const text = change(real);
+    assert.ok(text !== real, `Could not find the place to plant ${name} in ${where}: the plant changed nothing, so this case would prove nothing`);
+    const refusals = judgeQueueRoute(where, text);
+    assert.ok(refusals.some((r) => says.test(r)), `Could not find a refusal of ${name} saying ${says}: the reader said ${refusals.join(' | ') || 'nothing'}`);
+  });
+}
+plantRoute('a security scan job back on today\'s machine in the queue', SECURITY_SCAN, (t) => t.replace(`runs-on: ${SCAN_QUEUE_2}`, "runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_2 read first on merge_group by job plan's machine/);
+plantRoute('the queue setting read after today\'s', SECURITY_SCAN, (t) => t.replace(`runs-on: ${SCAN_QUEUE_2}`, "runs-on: ${{ vars.SCAN_RUNNER_2 || github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_2 read first on merge_group by job plan's machine/);
+plantRoute('a queue setting with no fall-through', SECURITY_SCAN, (t) => t.replace(`runs-on: ${SCAN_QUEUE_2}`, "runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || 'ubuntu-latest' }}"), /job plan on example-scan-2-core with both queue settings empty in the merge queue/);
+plantRoute('the CodeQL analysis back on today\'s machine in the queue', WHERE, (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_8 read first on merge_group by job analyze's machine/);
+
 // ---- KEPT CASES: each plant into the real file must be refused ----
 // `says` is one pattern, or a list of them each of which some refusal must match.
 function plant(name, change, says) {
@@ -753,14 +836,14 @@ plant('a secret read by the checkout', (t) => t.replace(KEEP_NO_CREDENTIAL, `${K
 plant('a secret declared under workflow_call', (t) => t.replace('  workflow_call:\n', '  workflow_call:\n    secrets:\n      SCAN_TOKEN:\n        required: false\n'), /free of secrets in the shared scan \S+: line \d+ reads secrets:/);
 plant('the whole secrets context in an env at the top', ATOP(['env:', '  ALL: ${{ toJSON(secrets) }}']), /free of secrets in the shared scan \S+: line \d+ reads ALL: \$\{\{ toJSON\(secrets\) \}\}/);
 plant('a secret on a # line inside a | block of upload-artifact\'s input', intoWith('actions/upload-artifact', ['          compression-level: |', `            # ${SECRET}`]), /free of secrets in the shared scan \S+: line \d+ reads # \$\{\{ secrets\.SCAN_TOKEN \}\}/);
-// A setting other than SCAN_RUNNER_8 and SCAN_RUNNER_2.
-plant('the analysis on the other runner setting', (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ vars.OTHER_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_RUNNER_8 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads runs-on: \$\{\{ vars\.OTHER_RUNNER_2/);
-plant('another setting read in a step', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}\n`), /SCAN_RUNNER_8 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
+// A setting other than the four.
+plant('the analysis on the other runner setting', (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ vars.OTHER_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads runs-on: \$\{\{ vars\.OTHER_RUNNER_2/);
+plant('another setting read in a step', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}\n`), /SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
 // The analysis's machine, language by language.
 const MACHINE_PINNED = new RegExp(`${escaped(SCAN)} as the analysis job's machine`);
 plant('the javascript-typescript leg on the 2-core text', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN_2}`), [MACHINE_PINNED, /the javascript-typescript analysis on the 8-core scan set, SCAN_RUNNER_8, with both settings set in the shared scan \S+: the javascript analysis runs on the two-core scan machine/]);
 plant('every language on the 8-core set', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ vars.SCAN_RUNNER_8 || 'ubuntu-latest' }}"), [MACHINE_PINNED, /the python analysis on example-scan-2-core with both settings set in the shared scan \S+: runs-on reads .*, which gives it example-scan-8-core/]);
-plant('another language moved to the 8-core set', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN.replace("'javascript-typescript'", "'python'")}`), [MACHINE_PINNED, /the javascript analysis runs on the two-core scan machine/, /the python analysis on example-scan-2-core with both settings set/]);
+plant('another language moved to the 8-core set', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN.replaceAll("'javascript-typescript'", "'python'")}`), [MACHINE_PINNED, /the javascript analysis runs on the two-core scan machine/, /the python analysis on example-scan-2-core with both settings set/]);
 plant('a machine expression of another shape', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || 'ubuntu-latest' || vars.SCAN_RUNNER_2 }}"), [MACHINE_PINNED, /a machine choice this test can read for actions/]);
 plant('the 8-core set with no fall-through for other languages', inJob('analyze', `    runs-on: ${SCAN}`, "    runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_8 || 'ubuntu-latest' }}"), [MACHINE_PINNED, /the actions analysis on example-scan-2-core with both settings set/, /the javascript-typescript analysis on example-scan-2-core with SCAN_RUNNER_8 empty .*which gives it "?ubuntu-latest/]);
 // The analysis job.

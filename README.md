@@ -87,6 +87,10 @@ jobs:
 - **The scan machines.** `javascript-typescript` is analysed on the 8-core scan set (`SCAN_RUNNER_8`)
   and every other language on the 2-core set (`SCAN_RUNNER_2`); an empty setting falls through to
   the next, and both empty to GitHub's `ubuntu-latest`.
+- **Merge-queue machines.** On a `merge_group` run, this scan and the shared security scan read
+  the queue's settings first, `SCAN_QUEUE_RUNNER_8` and `SCAN_QUEUE_RUNNER_2`, naming machines
+  that are never taken back mid-run, since a failed required check throws the change out of the
+  queue. An empty queue setting falls through to today's machine, as above.
 - **Every language or none.** The results are uploaded only when every language's analysis
   succeeded, so a partial scan never passes.
 - **Require one check: `CodeQL complete`.** GitHub shows it as `codeql / CodeQL complete` for a

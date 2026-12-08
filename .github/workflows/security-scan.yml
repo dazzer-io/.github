@@ -33,7 +33,9 @@
 # The organisation and repositories come from the run's own context, never from this file.
 #
 # Every job runs where the setting SCAN_RUNNER_2 points, GitHub's own computers while it is
-# empty: the scan machines. On the machines that run each change's own checks, a
+# empty: the scan machines. A merge-queue run (merge_group) reads SCAN_QUEUE_RUNNER_2 first,
+# machines never taken back mid-run, since a failed required check throws the change out of the
+# queue and a rerun cannot keep it; while it is empty the run falls through to SCAN_RUNNER_2. On the machines that run each change's own checks, a
 # job of the change could reach a scan beside it on the same machine and quiet it. The scan
 # machines hold no change's own code only while the scan runner group admits only the scan
 # workflows: a workflow lives in the repository it checks, so a pull request in a
@@ -42,7 +44,7 @@
 # here holds a write token today (the workflow's own token grants nothing, permissions: {}, and
 # each job, person-tokens too, grants itself contents: read alone), so none has to stay on
 # GitHub's computers by the repository's rule for write tokens. Each read-only job here runs on
-# ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }} exactly, holds no secret and checks out with
+# ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }} exactly, holds no secret and checks out with
 # persist-credentials: false; a write-token job (one granted a write, or left with the
 # repository's default token) would read no CHECKS_, SCAN_ or LOCKED_ setting and run on one of
 # GitHub's standard labels written as a literal label.
@@ -78,7 +80,7 @@ env:
 jobs:
   plan:
     name: Read the switches
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -134,7 +136,7 @@ jobs:
     name: Dependency review
     needs: plan
     if: needs.plan.outputs.native == 'true'
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -175,7 +177,7 @@ jobs:
     name: Dependency audit (osv-scanner)
     needs: plan
     if: needs.plan.outputs.native != 'true'
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -247,7 +249,7 @@ jobs:
     name: Secret detection (gitleaks)
     needs: plan
     if: needs.plan.outputs.native != 'true'
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -317,7 +319,7 @@ jobs:
     name: Static analysis (Semgrep)
     needs: plan
     if: needs.plan.outputs.native != 'true'
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -383,7 +385,7 @@ jobs:
 
   person-tokens:
     name: Person tokens in workflows
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -442,7 +444,7 @@ jobs:
     name: security-scan
     needs: [plan, dependency-review, osv-scanner, gitleaks, semgrep, person-tokens]
     if: ${{ !cancelled() }}
-    runs-on: ${{ vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read

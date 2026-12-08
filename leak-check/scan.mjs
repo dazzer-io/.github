@@ -465,8 +465,12 @@ export function notice({ files, fresh, known, refs, history }) {
   return `${head}; refs: ${read.length} read, ${onBranches} findings on branches and tags, ${onPulls} on pull request refs${tail}${past}`;
 }
 
-// A workflow command's property or message, escaped as GitHub reads them.
-const data = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+// The one escape for printed text: a workflow command's message, and any line holding what a
+// repository names. The runner takes a line as a command when it starts with :: once leading white
+// space is trimmed (more than JS's \s holds, U+0085 among them) or holds ##[ anywhere, and undoes
+// %25, %0D and %0A; so %, CR and LF are escaped as it undoes them, and every :: and ##[ is broken
+// with an escape it never undoes, so no path or message can start a command of its own.
+export const data = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/::/g, '%3A%3A').replace(/##\[/g, '##%5B');
 const prop = (s) => data(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
 const said = (f) => (f.hash ? `${WHAT[f.kind]} (one-way hash ${f.hash})` : WHAT[f.kind]);
 

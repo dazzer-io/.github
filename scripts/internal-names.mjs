@@ -17,13 +17,14 @@
 // red saying "no key" with no key, "the key does not match the list" under another key, and on a
 // list carrying any other field, a salt, an entry that is not 64 hex characters or an empty list.
 // A finding is named by file and hash, never by the phrase, and exits 1; a file whose path carries a
-// phrase is printed with that segment "[hidden]".
+// phrase is printed with that segment "[hidden]". Every path and message it prints goes through the
+// leak check's data escape, so a tracked path holding a line break, :: or ##[ starts no workflow command.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { keyCheck } from '../leak-check/hashes.mjs';
-import { matcher, matchTexts, readFiles } from '../leak-check/scan.mjs';
+import { data, matcher, matchTexts, readFiles } from '../leak-check/scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LISTS = ['machinery', 'workflowFiles', 'prefixes'];
@@ -66,7 +67,7 @@ export function main(argv, { env = process.env, out = console.log, err = console
     const a = args.shift();
     if (a === '--list' && args.length) list = args.shift();
     else if (a === '--root' && args.length) root = args.shift();
-    else { err(`internal-names: unknown argument ${a}; give [--list <file>] [--root <dir>]`); return 2; }
+    else { err(`internal-names: unknown argument ${data(a)}; give [--list <file>] [--root <dir>]`); return 2; }
   }
   const key = env.LEAK_CHECK_KEY;
   try {
@@ -94,13 +95,13 @@ export function main(argv, { env = process.env, out = console.log, err = console
       for (const h of hashesIn(commented, [comments], f)) findings.push(`${f}: an internal name in its comments (hash ${h})`);
     }
     if (findings.length) {
-      err(`internal-names: ${findings.length} finding(s), each named by file and keyed hash:\n${findings.join('\n')}`);
+      err(`internal-names: ${findings.length} finding(s), each named by file and keyed hash:\n${findings.map(data).join('\n')}`);
       return 1;
     }
     out(`internal-names: ${files.length} tracked files and the comments of ${COMMENTED.length} files read; no internal name found`);
     return 0;
   } catch (e) {
-    err(`internal-names: ${e.message}`);
+    err(`internal-names: ${data(e.message)}`);
     return 1;
   }
 }

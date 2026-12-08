@@ -4,7 +4,7 @@
 # Pinned-Dependencies and Dangerous-Workflow checks, an inconclusive one (-1) included. Scorecard
 # runs twice, once for each format: the SARIF records only a check under its policy, so a check it
 # could not run leaves no trace there, while the JSON carries every check's score. The weekly run is
-# the organisation's scheduler's, never a timed trigger here.
+# one of the organisation's scheduled readings, never a timed trigger here.
 #
 # publish_results is false: Scorecard's restrictions on the workflow and the job apply only when
 # publishing results, so the gate may run as a step after it. The token grants nothing at the top;

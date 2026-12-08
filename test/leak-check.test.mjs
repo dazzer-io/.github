@@ -207,9 +207,13 @@ test('a private name in a file that is not UTF-8 is still refused: UTF-16 with a
   }
 });
 
-test('a file name or path holding a line break cannot forge a workflow command in the log', () => {
+// The runner takes a printed line as a workflow command when it starts with :: after leading white
+// space (U+0085 among it) or holds ##[ anywhere, and undoes %25, %0D and %0A; data is the one escape.
+test('a file name or path holding a line break, ::, U+0085 or ##[ cannot forge a workflow command in the log', () => {
+  assert.equal(typeof scan.data, 'function', 'leak-check/scan.mjs exports no data, the one escape for printed text');
+  assert.equal(scan.data('50%\r\n\u0085::a ##[b'), '50%25%0D%0A\u0085%3A%3Aa ##%5Bb', 'data does not escape %, CR, LF, :: and ##[');
   const dir = notesRepo();
-  const odd = 'odd\n::warning title=forged::known.md';
+  const odd = 'odd\n\u0085::warning title=forged::known.md ##[warning]forged';
   fs.writeFileSync(path.join(dir, odd), 'A mention of lantern-vault.\n');
   commitAll(dir, 'odd');
   const match = scan.matcher(hashes.loadList(HASHES, KEY), { roles: ROLES });
@@ -218,9 +222,10 @@ test('a file name or path holding a line break cannot forge a workflow command i
     ...match('A mention of lantern-vault.\n', odd),
   ].map(({ path: p, kind, hash }) => ({ path: p, kind, hash }));
   const r = scanRepo(dir, { findings, extra: ['notes.md', odd, 'gone\n::error title=forged::gone.md'] });
-  assert.match(r.out, /^known: odd%0A::warning title=forged::known\.md:1 /m, `the known finding's path was not escaped: ${r.out}`);
-  assert.match(r.out, /^could not read gone%0A::error title=forged::gone\.md: /m, `the unopened path was not escaped: ${r.out}`);
-  assert.doesNotMatch(r.out, /^::(?:warning|error) title=forged/m, `a file name forged a workflow command in the log: ${r.out}`);
+  assert.ok(r.out.includes('known: odd%0A\u0085%3A%3Awarning title=forged%3A%3Aknown.md ##%5Bwarning]forged:1 '), `the known finding's path was not escaped: ${r.out}`);
+  assert.match(r.out, /^could not read gone%0A%3A%3Aerror title=forged%3A%3Agone\.md: /m, `the unopened path was not escaped: ${r.out}`);
+  const forged = r.out.split('\n').filter((l) => l.includes('##[') || /\r/.test(l) || (/^[\s\u0085]*::/.test(l) && !/^::(?:error|notice) [^:]*title=Leak (?:finding|check)::/.test(l)));
+  assert.deepEqual(forged, [], `a file name forged a workflow command in the log: ${r.out}`);
 });
 
 test('a known-findings list that is not readable stops the scan red, naming the entry by place', () => {

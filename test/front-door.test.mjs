@@ -87,15 +87,19 @@ test('the community files are present and say what they promise: licence, securi
   assert.ok(!misses.length, misses.join('\n'));
 });
 
+// The people this repository names as its code owners, read from .github/CODEOWNERS and never typed
+// here: each owner login's first segment, capitalised (a login a-b-c names A). A team (org/team) is no person.
+const OWNERS = [...(text('.github/CODEOWNERS') ?? '').replace(/#.*$/gm, '').matchAll(/(?<=^|\s)@([A-Za-z0-9]+)(?:-[A-Za-z0-9-]*)?(?=\s|$)/gm)]
+  .map((m) => m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()).filter((n, i, all) => all.indexOf(n) === i);
 // What no document or comment here may carry. Private repository names are not among them: the leak
 // check step of decide-tests covers them with the same matcher, under the key this file is not given.
+// Compliance programmes are named as a family, so the test says nothing of which one the company keeps.
 const FAULTS = [
   ['a decision number', /\bdecisions? \d|\(decisions? [\d, and]+\)|\bD\d{1,3}\b/],
-  ['a task or ticket id', /\br-\d+\.\d+\b|\bDZ-\d+\b/],
-  ['a person', /\bBen\b|\boperator\b/i],
-  ['a compliance programme', /\bSOC ?2\b|\bsoc2\b/i],
+  ['a task or ticket id', /\br-\d+\.\d+\b|\bDZ-\d+\b|\bm\d+-[a-z]+-[a-z]+/],
+  ['a person', OWNERS.length ? new RegExp(`\\b(?:${OWNERS.join('|')})\\b`) : /(?!)/],
+  ['a compliance programme', /\bSOC ?[1-3]\b|\bISO(?:\/IEC)? ?27001\b|\bHIPAA\b|\bPCI[ -]?DSS\b|\bFedRAMP\b/i],
   ['a promise of an AI review', /\bAI review/i],
-  ['the private records repository', /\brecords repository\b/i],
   ['a private path', /(?:^|[\s(`'"])(?:~\/(?:Dev|Desktop|Documents)\b|\/Users\/|work\/[a-z])|\.claude\//],
   ['a commit id', /(?<![\w@./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])/],
 ];
@@ -141,6 +145,7 @@ test('no document or comment carries an internal reference: a decision number, a
     });
   }
   assert.ok(read >= 1000, `Could not find the documents and comments to read: ${read} lines read`);
+  if (!OWNERS.length) misses.push('Could not find an owner login in .github/CODEOWNERS, so no person\'s name was read for');
   // The reader reads a workflow whole: an invented workflow's printed message is refused, its
   // pinned action is not, and a comment of other YAML is still read.
   const wf = ['name: Invented', 'on: push', 'jobs:', '  check:', '    runs-on: ubuntu-latest', '    steps:',
@@ -152,7 +157,7 @@ test('no document or comment carries an internal reference: a decision number, a
     ['invented/action.yml', 'name: Invented\ndescription: Says hello (decision 12).\nruns:\n  using: composite\n  steps: []', ['2 a decision number']],
     ['.github/invented.yml', 'version: 2 # decision 12\nnote: decision 12', ['1 a decision number']],
     // A picture's prose is its title and its text, wherever a tag breaks them; its attributes are drawing.
-    ['brand/invented.svg', '<svg xmlns="http://www.w3.org/2000/svg" id="D12">\n<title>Notes (decision 12)</title>\n<text x="1"><tspan>Ben</tspan>\n<tspan>said so</tspan></text>\n</svg>', ['2 a decision number', '3 a person']],
+    ['brand/invented.svg', `<svg xmlns="http://www.w3.org/2000/svg" id="D12">\n<title>Notes (decision 12)</title>\n<text x="1"><tspan>${OWNERS[0] ?? ''}</tspan>\n<tspan>said so</tspan></text>\n</svg>`, ['2 a decision number', '3 a person']],
   ]) {
     const got = faultsOf(f, t);
     if (JSON.stringify(got) !== JSON.stringify(want)) misses.push(`Could not find the invented ${f} read with faults ${JSON.stringify(want)}: ${JSON.stringify(got)} found`);
@@ -219,6 +224,10 @@ test('the front page holds the brand files, a profile that opens with the logo, 
       `<source media="(prefers-color-scheme: dark)" srcset="${RAW}brand/team-memory-dark.svg">`, `<img src="${RAW}brand/team-memory-light.svg" alt="`,
       'support@dazzer.io', 'https://github.com/dazzer-io/.github/blob/main/SECURITY.md', 'MIT',
     ]) if (!profile.includes(w)) misses.push(`Could not find profile/README.md saying ${w}`);
+    // Step one, between the sentence and the links: what a stranger adds to an AI tool first.
+    const rows = profile.split('\n');
+    const step = rows.findIndex((l) => /^1\. .*https:\/\/graph\.dazzer\.io\/mcp/.test(l));
+    if (!(step > rows.findIndex((l) => l.includes(SENTENCE)) && step < rows.findIndex((l) => l.includes('support@dazzer.io')))) misses.push('Could not find profile/README.md giving step one between its sentence and its links: a line opening "1. " with the connection address https://graph.dazzer.io/mcp');
     for (const piece of profile.split(RAW).slice(1)) {
       const f = /^[\w./-]+/.exec(piece)?.[0] ?? '';
       if (!f || !existsSync(at(f))) misses.push(`Could not find ${f || 'a file name after ' + RAW}, which profile/README.md shows`);

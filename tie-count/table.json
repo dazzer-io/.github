@@ -1,0 +1,455 @@
+{
+  "about": "The words that tie a line to one cloud, in named groups. count.mjs reads every group; a reader may select groups by name (selections), so one list serves every reading and a selection holds group names, never words. A matcher is a token (found as written, in any case unless caseSensitive), a pattern (a regular expression source with its flags), a program (a command, counted on the line where a process call names it, quoted, as the program it runs; a quoted name anywhere else is no command) or a regionalHost (a service at its own address or a regional one); onlyIn keeps it to the files its pattern matches; keptWithSignin is read by a reading that keeps sign-in apart and passed over by count.mjs.",
+  "clouds": [
+    "google",
+    "aws",
+    "azure"
+  ],
+  "groups": {
+    "google-product": {
+      "cloud": "google",
+      "why": "Google's product words, part by part, as the move-readiness scan this was extracted from reads them; its private matchers (a database address and a migration rule) stay with that scan",
+      "parts": [
+        {
+          "part": "database",
+          "matchers": [
+            {
+              "token": "alloydb"
+            },
+            {
+              "token": "DB_IAM_USER"
+            },
+            {
+              "pattern": "@[a-z0-9][a-z0-9-]*\\.iam(?!\\.gserviceaccount\\.com)(?![a-z0-9-])",
+              "flags": "i",
+              "what": "a Google IAM database login name (@<project>.iam)"
+            }
+          ]
+        },
+        {
+          "part": "files",
+          "matchers": [
+            {
+              "token": "@google-cloud/storage"
+            },
+            {
+              "token": "storage.googleapis.com"
+            },
+            {
+              "token": "gs://"
+            },
+            {
+              "token": "x-goog-"
+            },
+            {
+              "token": "gsutil"
+            }
+          ]
+        },
+        {
+          "part": "ai",
+          "matchers": [
+            {
+              "regionalHost": {
+                "service": "aiplatform",
+                "domain": "googleapis.com"
+              },
+              "what": "aiplatform.googleapis.com, its regional addresses included"
+            },
+            {
+              "token": "discoveryengine.googleapis.com"
+            },
+            {
+              "token": "google-vertex"
+            },
+            {
+              "token": "createVertex"
+            }
+          ]
+        },
+        {
+          "part": "queue",
+          "matchers": [
+            {
+              "token": "cloudtasks"
+            },
+            {
+              "token": "@google-cloud/tasks"
+            },
+            {
+              "token": "pubsub"
+            }
+          ]
+        },
+        {
+          "part": "identity",
+          "matchers": [
+            {
+              "token": "iam.gserviceaccount.com"
+            },
+            {
+              "token": "metadata.google.internal"
+            },
+            {
+              "token": "google-auth-library"
+            },
+            {
+              "pattern": "\\bGoogleAuth\\b",
+              "flags": "",
+              "what": "Google's sign-in library's client (GoogleAuth), wherever it is built or typed"
+            },
+            {
+              "token": "googleapis.com/auth/cloud-platform"
+            },
+            {
+              "token": "oauth2.googleapis.com"
+            },
+            {
+              "token": "workload_identity_provider"
+            },
+            {
+              "token": "iam.googleapis.com"
+            },
+            {
+              "token": "sts.googleapis.com"
+            },
+            {
+              "token": "accounts.google.com",
+              "keptWithSignin": true
+            },
+            {
+              "token": "googleapis.com/oauth2",
+              "keptWithSignin": true
+            }
+          ]
+        },
+        {
+          "part": "secrets",
+          "matchers": [
+            {
+              "token": "secretmanager"
+            },
+            {
+              "pattern": "projects/[^/\\s\"'`]+/secrets/",
+              "flags": "i",
+              "what": "projects/<x>/secrets/"
+            },
+            {
+              "token": "@google-cloud/secret-manager"
+            }
+          ]
+        },
+        {
+          "part": "platform",
+          "matchers": [
+            {
+              "pattern": "(?<![A-Za-z0-9_])K_SERVICE",
+              "flags": "",
+              "what": "K_SERVICE"
+            },
+            {
+              "pattern": "(?<![A-Za-z0-9_])K_REVISION",
+              "flags": "",
+              "what": "K_REVISION"
+            },
+            {
+              "token": "CLOUD_RUN_JOB"
+            },
+            {
+              "token": "run.googleapis.com"
+            },
+            {
+              "token": ".run.app"
+            },
+            {
+              "token": "GCP_PROJECT_ID",
+              "keptWithSignin": true,
+              "onlyIn": {
+                "files": "\\.(?:[cm]?[jt]sx?)$",
+                "reason": "a program that reads the project or region knows it runs on Google; in workflows, shell and setup files these are arguments and settings of commands already counted under their own part, and move with the setup"
+              }
+            },
+            {
+              "token": "GCP_LOCATION",
+              "onlyIn": {
+                "files": "\\.(?:[cm]?[jt]sx?)$",
+                "reason": "a program that reads the project or region knows it runs on Google; in workflows, shell and setup files these are arguments and settings of commands already counted under their own part, and move with the setup"
+              }
+            },
+            {
+              "token": "GCP_REGION",
+              "onlyIn": {
+                "files": "\\.(?:[cm]?[jt]sx?)$",
+                "reason": "a program that reads the project or region knows it runs on Google; in workflows, shell and setup files these are arguments and settings of commands already counted under their own part, and move with the setup"
+              }
+            }
+          ]
+        },
+        {
+          "part": "monitoring",
+          "matchers": [
+            {
+              "token": "cloudtrace"
+            },
+            {
+              "token": "@google-cloud/opentelemetry-cloud-trace"
+            },
+            {
+              "token": "logging.googleapis.com"
+            },
+            {
+              "token": "monitoring.googleapis.com"
+            },
+            {
+              "token": "notificationChannels"
+            },
+            {
+              "token": "bigquery.googleapis.com"
+            },
+            {
+              "token": "cloudbilling.googleapis.com"
+            },
+            {
+              "pattern": "([\"'`])bq\\1|(?<![\\w.$/-])bq[ \\t]+(?:query|ls|show|mk|rm|cp|load|extract|head|insert|update|cancel|wait|partition|init|shell|version|get-iam-policy|set-iam-policy|add-iam-policy-binding|remove-iam-policy-binding)(?![\\w-])",
+              "flags": "",
+              "what": "the bq command: a quoted program name, or bq as a command word before one of its verbs"
+            },
+            {
+              "token": "console.cloud.google.com"
+            }
+          ]
+        },
+        {
+          "part": "registry",
+          "matchers": [
+            {
+              "token": "pkg.dev"
+            },
+            {
+              "token": "artifactregistry"
+            }
+          ]
+        },
+        {
+          "part": "pipeline",
+          "matchers": [
+            {
+              "token": "gcloud"
+            },
+            {
+              "token": "google-github-actions/"
+            },
+            {
+              "token": "cloud.google.com/sdk"
+            }
+          ]
+        }
+      ]
+    },
+    "google-signin": {
+      "cloud": "google",
+      "why": "Firebase sign-in, which a reading may keep apart by decision and this guard counts as Google's",
+      "parts": [
+        {
+          "part": "signin_kept",
+          "matchers": [
+            {
+              "token": "firebase"
+            },
+            {
+              "token": "identitytoolkit.googleapis.com"
+            }
+          ]
+        }
+      ]
+    },
+    "google-test-machines": {
+      "cloud": "google",
+      "why": "the words of Google's machines and clusters that tests and releases run on",
+      "parts": [
+        {
+          "part": "test-machines",
+          "matchers": [
+            {
+              "pattern": "(?:\\b(?:resource|data)\\s+\"google_[a-z][a-z0-9_]*\"|(?<![\\w.])google_[a-z][a-z0-9_]*\\.[A-Za-z_])",
+              "flags": "",
+              "onlyIn": {
+                "files": "\\.(?:tf|tfvars|hcl)$",
+                "reason": "a Google resource or data type is declared and referred to in OpenTofu and Terraform files; elsewhere google_ is a column or a setting's name"
+              },
+              "what": "a Google resource or data type (google_<type>), declared or referred to"
+            },
+            {
+              "pattern": "(?<![A-Za-z0-9])gke(?![A-Za-z0-9])",
+              "flags": "i",
+              "what": "gke as a word of its own, Google's Kubernetes service"
+            },
+            {
+              "token": "svc.id.goog"
+            },
+            {
+              "token": "gcr.io"
+            },
+            {
+              "token": "docker-credential-gcr"
+            },
+            {
+              "token": "hashicorp/google"
+            },
+            {
+              "token": "COS_CONTAINERD"
+            },
+            {
+              "pattern": "(?<![\\w-])(?:c2|c2d|c3|c3d|c4|c4a|c4d|n1|n2|n2d|n4|e2|t2a|t2d)-(?:standard|highcpu|highmem|custom|micro|small|medium)(?![\\w])",
+              "flags": "i",
+              "what": "a Google machine family and its shape (c3d-standard, e2-small, n2-highmem and their kin)"
+            },
+            {
+              "pattern": "(?<![\\w-])(?:pd-(?:balanced|ssd|standard|extreme)|hyperdisk-(?:balanced|throughput|extreme|ml))(?![\\w-])",
+              "flags": "i",
+              "what": "a Google persistent disk type (pd-balanced, pd-ssd, hyperdisk-*)"
+            },
+            {
+              "token": "compute.googleapis.com"
+            },
+            {
+              "token": "container.googleapis.com"
+            },
+            {
+              "token": "serviceusage.googleapis.com"
+            },
+            {
+              "token": "cloudresourcemanager.googleapis.com"
+            },
+            {
+              "pattern": "Metadata-Flavor[\"']?\\s*[:=,]\\s*[\"']?Google",
+              "flags": "i",
+              "what": "the header Google's metadata server asks for (Metadata-Flavor: Google)"
+            }
+          ]
+        }
+      ]
+    },
+    "google-regions": {
+      "cloud": "google",
+      "why": "Google's region and zone names (us-central1, europe-west4-b); Amazon's are written with a hyphen before the number (us-east-1) and are not read here",
+      "parts": [
+        {
+          "part": "regions",
+          "matchers": [
+            {
+              "pattern": "(?<![A-Za-z0-9-])(?:us|europe|asia|australia|northamerica|southamerica|me|africa)-(?:central|east|west|north|south|northeast|northwest|southeast|southwest)[1-9][0-9]?(?:-[a-f])?(?![A-Za-z0-9-])",
+              "flags": "",
+              "what": "a Google region or zone (us-central1, europe-west4-b)"
+            }
+          ]
+        }
+      ]
+    },
+    "aws-product": {
+      "cloud": "aws",
+      "why": "Amazon's addresses, its role and resource names, its libraries, its setup provider and its GitHub actions, as the move-readiness scan this was extracted from reads them",
+      "parts": [
+        {
+          "part": "aws",
+          "matchers": [
+            {
+              "token": "amazonaws.com"
+            },
+            {
+              "token": "arn:aws:"
+            },
+            {
+              "token": "@aws-sdk/"
+            },
+            {
+              "token": "hashicorp/aws"
+            },
+            {
+              "token": "aws-actions/"
+            },
+            {
+              "pattern": "(?<![\\w-])aws_[a-z][a-z0-9_]*",
+              "flags": "",
+              "what": "an AWS resource or data type (aws_<name>)"
+            }
+          ]
+        }
+      ]
+    },
+    "aws-tools": {
+      "cloud": "aws",
+      "why": "Amazon's storage addresses, its cluster autoscaler and its command; its setting names (AWS_*) and its region names are not read, since local stand-ins of its storage protocol use them",
+      "parts": [
+        {
+          "part": "aws-tools",
+          "matchers": [
+            {
+              "token": "s3://"
+            },
+            {
+              "token": "karpenter"
+            },
+            {
+              "pattern": "(?<![\\w.$/-])aws[ \\t]+(?:sts|s3|s3api|ecr|ecr-public|eks|ec2|iam|secretsmanager|ssm|ce|budgets|cloudformation|lambda|logs|configure|sso|route53|rds|dynamodb|sqs|sns|kms|elbv2|autoscaling|organizations|cloudwatch|ecs)(?![\\w-])",
+              "flags": "",
+              "what": "the aws command, as a command word before one of its services"
+            },
+            {
+              "program": "aws",
+              "what": "the aws command, quoted as the program a process call runs (spawn, execFile, execa and their kin, or the first of a list handed to Python's subprocess calls)"
+            }
+          ]
+        }
+      ]
+    },
+    "azure-product": {
+      "cloud": "azure",
+      "why": "Azure's setup provider, libraries, sign-in action, registry, storage, vault and management addresses, and its command",
+      "parts": [
+        {
+          "part": "azure",
+          "matchers": [
+            {
+              "token": "azurerm"
+            },
+            {
+              "token": "@azure/"
+            },
+            {
+              "token": "azure/login"
+            },
+            {
+              "token": ".azurecr.io"
+            },
+            {
+              "token": ".core.windows.net"
+            },
+            {
+              "token": ".vault.azure.net"
+            },
+            {
+              "token": "management.azure.com"
+            },
+            {
+              "pattern": "(?<![\\w.$/-])az[ \\t]+(?:login|logout|account|group|aks|acr|storage|keyvault|vm|vmss|network|ad|role|identity|deployment|resource|webapp|functionapp|monitor|sql|cosmosdb|extension|containerapp)(?![\\w-])",
+              "flags": "",
+              "what": "the az command, as a command word before one of its groups"
+            },
+            {
+              "program": "az",
+              "what": "the az command, quoted as the program a process call runs (spawn, execFile, execa and their kin, or the first of a list handed to Python's subprocess calls)"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "selections": {
+    "readiness": [
+      "google-product",
+      "google-signin",
+      "aws-product"
+    ]
+  }
+}

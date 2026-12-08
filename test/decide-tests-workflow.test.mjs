@@ -57,12 +57,15 @@ test('it holds a read-only token, keeps no credentials, and names one secret, th
   const secrets = [...t.matchAll(/secrets\.[A-Za-z0-9_]+/g)].map((m) => m[0]);
   // Once each for the leak check, the internal-names read and the checklist's keyed mode.
   assert.deepEqual(secrets, ['secrets.LEAK_CHECK_KEY', 'secrets.LEAK_CHECK_KEY', 'secrets.LEAK_CHECK_KEY'], `the workflow reads a secret other than the leak check's key, or names it other than three times: ${JSON.stringify(secrets)}`);
-  assert.doesNotMatch(JSON.stringify({ env: wf.env, defaults: wf.defaults }), /secrets\./, `${NO_KEYED_JOB}: the workflow's top hands a secret to every job`);
-  const [id] = keyedJob(wf) ?? [];
+  // The secrets context in any form: secrets.NAME, secrets['NAME'], the whole of it (toJSON(secrets)) or secrets: inherit.
+  assert.doesNotMatch(JSON.stringify({ env: wf.env, defaults: wf.defaults }), /\bsecrets\b/, `${NO_KEYED_JOB}: the workflow's top hands a secret to every job`);
+  const [id, keyed] = keyedJob(wf) ?? [];
   for (const [jid, job] of Object.entries(wf.jobs ?? {})) {
     if (jid === id) continue;
-    assert.doesNotMatch(JSON.stringify(job), /secrets\./, `${NO_KEYED_JOB}: the job ${jid} refers to a secret`);
+    assert.doesNotMatch(JSON.stringify(job), /\bsecrets\b/, `${NO_KEYED_JOB}: the job ${jid} refers to the secrets context`);
   }
+  // The keyed job names the key alone, as secrets.LEAK_CHECK_KEY; any other secret, or the context read another way, is refused.
+  assert.doesNotMatch(JSON.stringify(keyed ?? {}).replace(/\bsecrets\.LEAK_CHECK_KEY\b/g, ''), /\bsecrets\b/, `${NO_KEYED_JOB}: the keyed job ${id} reads a secret other than LEAK_CHECK_KEY, or the secrets context other than as secrets.LEAK_CHECK_KEY`);
 });
 
 test('the keyed job holds the checkout and the three keyed readers alone, and the required check fails unless it passed', () => {
@@ -81,6 +84,8 @@ test('the keyed job holds the checkout and the three keyed readers alone, and th
   assert.equal(steps[2].env?.LEAK_CHECK_KEY, '${{ secrets.LEAK_CHECK_KEY }}', `the internal-names read is not handed secrets.LEAK_CHECK_KEY: ${JSON.stringify(steps[2].env ?? {})}`);
   assert.equal(steps[3].with?.['leak-check-key'], '${{ secrets.LEAK_CHECK_KEY }}', `the checklist's keyed mode is not handed secrets.LEAK_CHECK_KEY: ${JSON.stringify(steps[3].with ?? {})}`);
   assert.ok(steps.every((s) => s.if === undefined && s['continue-on-error'] === undefined) && job['continue-on-error'] === undefined && job.if === undefined, 'a keyed read carries if or continue-on-error, so it is no refusal');
+  // A container or a service runs an image's code beside the key.
+  assert.ok(job.container === undefined && job.services === undefined, `${NO_KEYED_JOB}: the keyed job runs a container or services: ${JSON.stringify({ container: job.container, services: job.services })}`);
   assert.ok([].concat(required.needs ?? []).includes(id), `decide-tests does not wait on the job ${id}`);
   // always(), not !cancelled(): a cancelled run still runs the required check, which then fails.
   assert.match(String(required.if), /^\$\{\{\s*always\(\)\s*\}\}$|^always\(\)$/, `decide-tests can be skipped, so read as passed, when the keyed job fails or the run is cancelled: its if reads ${JSON.stringify(required.if)}`);

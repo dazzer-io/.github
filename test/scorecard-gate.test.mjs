@@ -81,7 +81,7 @@ test('this repository runs Scorecard on main and branch protection changes, uplo
   const NO = 'this repository runs no Scorecard gate';
   assert.deepEqual(wf.on?.push?.branches, ['main'], `${NO} on every change to main: ${JSON.stringify(wf.on)}`);
   assert.ok(wf.on && 'branch_protection_rule' in wf.on, `${NO} on branch protection changes: ${JSON.stringify(wf.on)}`);
-  assert.ok(!('schedule' in wf.on), 'the weekly run is the organisation scheduler\'s, yet this workflow keeps a timed trigger');
+  assert.ok(!('schedule' in wf.on), 'the weekly run is one of the organisation\'s scheduled readings, yet this workflow keeps a timed trigger');
   assert.deepEqual(wf.permissions, {}, 'the Scorecard workflow grants its token something at the top');
   const [job, ...more] = Object.values(wf.jobs ?? {});
   assert.equal(more.length, 0, 'the Scorecard workflow holds more than one job');

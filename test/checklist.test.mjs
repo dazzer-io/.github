@@ -33,8 +33,13 @@ const withoutKey = () => { const env = { ...process.env }; delete env.LEAK_CHECK
 const KEYED = ['CL3', 'R8', 'DA3'];
 // A keyed run that read all three as passing, as it carries them to the full run.
 const PASSED = KEYED.map((id) => `${id}=pass`).join(' ');
+// The invented repository's checklist workflow: a keyed job reading CL3, R8 and DA3, and a full job
+// handed its result and states, as the full run reads its caller's wiring.
+const wired = ({ result = '${{ needs.keyed.result }}', states = '${{ needs.keyed.outputs.checklist }}', needs = 'keyed', output = '${{ steps.read.outputs.keyed-states }}', mode = 'keyed' } = {}) => `name: Checklist\non: pull_request\npermissions: {}\njobs:\n  keyed:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    outputs:\n      checklist: ${output}\n    steps:\n      - id: read\n        uses: dazzer-io/.github/checklist@${SHA}\n        with:\n          mode: ${mode}\n  lint:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo lint\n  full:\n    needs: ${needs}\n    if: ${'${{ always() }}'}\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - uses: dazzer-io/.github/checklist@${SHA}\n        with:\n          keyed-result: ${result}\n          keyed-states: ${states}\n`;
+// The calling workflow and job, as GitHub names them for every step.
+const CALLER = { GITHUB_WORKFLOW_REF: 'lanternfold/lanternfold/.github/workflows/checklist.yml@refs/heads/main', GITHUB_JOB: 'full' };
 // A full run is handed a keyed run's result of success, carrying three passes, unless a test says otherwise.
-const run = (root, ...args) => spawnRun({ ...process.env, LEAK_CHECK_KEY: KEY }, root, ['--names', NAMES, ...(args.includes('--keyed') || args.includes('--keyed-result') ? [] : ['--keyed-result', 'success', '--keyed-states', PASSED]), ...args]);
+const run = (root, ...args) => spawnRun({ ...process.env, LEAK_CHECK_KEY: KEY, ...CALLER }, root, ['--names', NAMES, ...(args.includes('--keyed') || args.includes('--keyed-result') ? [] : ['--keyed-result', 'success', '--keyed-states', PASSED]), ...args]);
 const write = (root, f, text) => { mkdirSync(dirname(join(root, f)), { recursive: true }); writeFileSync(join(root, f), text); };
 const edit = (root, f, from, to) => write(root, f, readFileSync(join(root, f), 'utf8').replace(from, to));
 const git = (root, ...args) => spawnSync('git', ['-c', 'user.name=Invented Maker', '-c', 'user.email=maker@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' });
@@ -94,6 +99,7 @@ function plugin() {
     '.github/dependabot.yml': 'version: 2\nupdates:\n  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n    cooldown:\n      default-days: 7\n    groups:\n      actions:\n        patterns: ["*"]\n',
     '.github/checklist-inventory.json': `${JSON.stringify(INVENTORY, null, 2)}\n`,
     '.github/workflows/scorecard.yml': SCORECARD,
+    '.github/workflows/checklist.yml': wired(),
     '.github/workflows/ci.yml': `name: CI\non:\n  pull_request:\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@${SHA}\n      - uses: github/codeql-action/init@${SHA}\n      - uses: dazzer-io/.github/leak-check@${SHA}\n      - run: echo hello\n      - run: node scripts/generate.mjs --check\n`,
     ...Object.fromEntries(Object.entries(SOURCE.files).filter(([f]) => f !== 'README.md').map(([f, text]) => [f, text.replaceAll('{version}', SOURCE.version)])),
     'source/manifest.json': `${JSON.stringify(SOURCE, null, 2)}\n`,
@@ -322,7 +328,7 @@ test('items.json holds all 83 items, each with a unique id and valid fields', ()
 test('this repository passes every on item for the organisation home, CL5 and CL6 lacking only the runners\' reports', () => {
   const items = JSON.parse(readFileSync(ITEMS, 'utf8'));
   const want = items.filter((i) => i.state === 'on' && i.reader.startsWith('file:') && (i.repos === 'all' || i.repos.includes('org-home'))).length;
-  const { out } = spawnRun(withoutKey(), ROOT, ['--keyed-result', 'success', '--keyed-states', PASSED]);
+  const { out } = spawnRun({ ...withoutKey(), GITHUB_WORKFLOW_REF: 'dazzer-io/.github/.github/workflows/decide-tests.yml@refs/heads/main', GITHUB_JOB: 'decide-tests' }, ROOT, ['--keyed-result', 'success', '--keyed-states', PASSED]);
   assert.doesNotMatch(out, /^unknown /m, `an item reads unknown:\n${out}`);
   assert.deepEqual([...out.matchAll(/^pass +(\w+): read by the keyed run/gm)].map((m) => m[1]), KEYED, `the full run does not pass CL3, R8 and DA3 on the keyed run's success:\n${out}`);
   assert.match(out, /reading .* as org-home\n/, `this repository was not read as the organisation home:\n${out}`);
@@ -709,6 +715,35 @@ test('the full run carries the keyed run\'s own reading of CL3, R8 and DA3, and 
   assert.match(run(root, '--keyed-result', 'failure', '--keyed-states', PASSED).out, /^fail +R8: [^\n]*\n +the keyed run did not pass: its result is failure/m, `${FAILS}: carried passes stand in for a failed keyed job`);
 });
 
+// The full run carries CL3, R8 and DA3 only from a keyed run its caller really wired: it reads the
+// calling workflow and job GitHub names (GITHUB_WORKFLOW_REF, GITHUB_JOB) from the checkout, so a
+// caller writing success itself, or handing another job's result, fails all three.
+test('the full run reads its caller\'s wiring, and fails CL3, R8 and DA3 on any but a keyed job\'s result and states', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const NOT_READ = 'the keyed wiring could not be read';
+  // A run under GitHub carries the names of the job running these tests; each case names its own or none.
+  const fullRun = (env) => spawnRun({ ...withoutKey(), GITHUB_WORKFLOW_REF: '', GITHUB_JOB: '', ...env }, root, ['--keyed-result', 'success', '--keyed-states', PASSED]);
+  const passed = fullRun(CALLER);
+  for (const id of KEYED) assert.match(passed.out, new RegExp(`^pass +${id}: read by the keyed run`, 'm'), `a caller wired to its keyed job does not pass ${id}:\n${passed.out}`);
+  for (const [what, wf, env, said] of [
+    ['a caller writing keyed-result success and the states itself', wired({ result: 'success', states: PASSED }), CALLER, /not one keyed job's needs/],
+    ['a caller handing the result and states of a job that runs no keyed mode', wired({ mode: 'full' }), CALLER, /does not hand on as checklist the keyed-states of a checklist step run with mode: keyed/],
+    ['a caller handing the result of a job it does not need', wired({ needs: 'lint' }), CALLER, /does not need keyed/],
+    ['a caller handing another job\'s result', wired({ result: '${{ needs.lint.result }}' }), CALLER, /not one keyed job's needs/],
+    ['a keyed job whose output is not the keyed states', wired({ output: '${{ steps.read.outputs.other }}' }), CALLER, /does not hand on as checklist/],
+    ['a run naming no calling workflow or job', wired(), {}, /name no calling workflow and job/],
+    ['a calling workflow the checkout does not hold', wired(), { ...CALLER, GITHUB_WORKFLOW_REF: 'lanternfold/lanternfold/.github/workflows/gone.yml@refs/heads/main' }, /cannot be read from the checkout/],
+    ['a calling job the workflow does not hold', wired(), { ...CALLER, GITHUB_JOB: 'gone' }, /cannot be read from the checkout with a job gone/],
+    ['a calling job that runs no full checklist step', wired(), { ...CALLER, GITHUB_JOB: 'lint' }, /runs no full checklist step/],
+  ]) {
+    write(root, '.github/workflows/checklist.yml', wf);
+    const { code, out } = fullRun(env);
+    assert.equal(code, 1, `${FAILS}: the full run passed ${what}:\n${out}`);
+    for (const id of KEYED) assert.match(out, new RegExp(`^fail +${id}: [^\\n]*\\n +${NOT_READ}, so nothing the keyed run read is carried: [^\\n]*${said.source}`, 'm'), `${FAILS}: the full run does not fail ${id} on ${what}, saying why:\n${out}`);
+  }
+});
+
 // The keyed run is its own entry point in what it loads: run.mjs imports only node: built-ins and
 // the leak check's and internal-names' helpers, so a package another step rewrote never runs beside
 // the key. Read statically, and run from a copy holding no package at all.
@@ -780,7 +815,7 @@ test('the checklist action hands the key to its keyed mode alone, never to the f
 test('the action\'s keyed mode handed no key fails, and an unknown mode is refused', (t) => {
   const root = plugin();
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const env = { ...withoutKey(), CHECKLIST_ACTION: join(ROOT, 'checklist'), CHECKLIST_PATH: root, CHECKLIST_KIND: '', CHECKLIST_REPO: '', CHECKLIST_REPORTS: '', CHECKLIST_INVENTORY: '' };
+  const env = { ...withoutKey(), ...CALLER, CHECKLIST_ACTION: join(ROOT, 'checklist'), CHECKLIST_PATH: root, CHECKLIST_KIND: '', CHECKLIST_REPO: '', CHECKLIST_REPORTS: '', CHECKLIST_INVENTORY: '' };
   const sh = (step, more) => { const r = spawnSync('bash', ['-e', '-c', step.run], { encoding: 'utf8', env: { ...env, ...more } }); return { code: r.status, out: `${r.stdout}${r.stderr}` }; };
   const bare = sh(keyedStep(), { LEAK_CHECK_KEY: '', CHECKLIST_MODE: 'keyed' });
   assert.equal(bare.code, 1, `${FAILS}: the keyed mode handed no key passed:\n${bare.out}`);

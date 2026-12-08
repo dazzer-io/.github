@@ -11,8 +11,8 @@
 // is switched, or marked later with its reason, in items.json, never here. The readers read the
 // checkout alone, with no network; CL1 and CL2 also run the checkout's own node
 // scripts/generate.mjs --check, in a throwaway copy of its tracked files. Every path, id and problem
-// is printed escaped as the leak check prints data, every :: too, so nothing the checked
-// repository names can start a workflow command line.
+// is printed through the leak check's data escape (leak-check/scan.mjs), every :: and ##[ too, so
+// nothing the checked repository names can start a workflow command line.
 //
 // CL3, R8 and DA3 read the organisation's machinery phrases, held keyed in the list
 // scripts/internal-names.mjs reads (--names, by default scripts/internal-names.json), under the
@@ -25,7 +25,12 @@
 // the keyed run's job result, anything but success, it fails them; with success, it prints and
 // counts each as --keyed-states, the keyed run's states, carry it, and a state carried absent,
 // unreadable or for other items reads unknown and fails. The checklist action runs the keyed run as
-// a mode of its own, in a job of the caller's own, and hands the full mode that job's result and states. The privacy readers use the leak check's own detectors (leak-check/scan.mjs)
+// a mode of its own, in a job of the caller's own, and hands the full mode that job's result and states.
+// The full run takes neither on its caller's word: it reads the calling workflow and job GitHub
+// names for every step (GITHUB_WORKFLOW_REF, GITHUB_JOB) from the checkout, and carries the three
+// only when that job's full checklist steps hand keyed-result ${{ needs.K.result }} and keyed-states
+// ${{ needs.K.outputs.O }}, K is in the job's needs, K's output O is ${{ steps.S.outputs.keyed-states }},
+// and K's step S runs the checklist with mode: keyed. Any other wiring, or one it cannot read, fails them. The privacy readers use the leak check's own detectors (leak-check/scan.mjs)
 // and name each finding by file and line, in history by commit too, never the text they matched.
 //
 // A failing item another owner holds is printed "waiting" and fails nothing, only when the checked
@@ -52,7 +57,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { PERSONAL, SHALLOW, commitOf, decodings, matchTexts, matcher, personal, readHistory } from '../leak-check/scan.mjs';
+import { PERSONAL, SHALLOW, commitOf, data, decodings, matchTexts, matcher, personal, readHistory } from '../leak-check/scan.mjs';
 import { loadNames } from '../scripts/internal-names.mjs';
 
 const { values: opt } = parseArgs({ options: { root: { type: 'string' }, items: { type: 'string' }, kind: { type: 'string' }, repo: { type: 'string' }, reports: { type: 'string' }, inventory: { type: 'string' }, names: { type: 'string' }, keyed: { type: 'boolean' }, 'keyed-result': { type: 'string' }, 'keyed-states': { type: 'string' } } });
@@ -287,7 +292,7 @@ const READS = {
   'no-binaries': 'compiled binaries; webhooks are live',
   'no-personal-data': 'member-id fields, email and phone; names by the leak check, against its keyed list alone',
   'no-personal-data-in-history': 'member-id fields, email and phone in every blob; names by the leak check, against its keyed list alone',
-  'scorecard-workflow': "the workflow on every change to main and every branch protection change; the weekly run is the organisation's scheduler's",
+  'scorecard-workflow': "the workflow on every change to main and every branch protection change; the weekly run is one of the organisation's scheduled readings",
 };
 
 // Each reader returns what it found wrong; an empty list passes.
@@ -669,7 +674,7 @@ const READERS = {
     return found;
   },
   // The workflow runs Scorecard on every change to main and every branch protection change, keeps
-  // its SARIF, then refuses on the gate's four checks; the weekly run is the organisation's scheduler's.
+  // its SARIF, then refuses on the gate's four checks; the weekly run is one of the organisation's scheduled readings.
   'scorecard-workflow': () => (workflows().some(({ wf }) => {
     const on = triggers(wf);
     const push = isMap(wf.on) ? wf.on.push : undefined;
@@ -689,13 +694,35 @@ const READERS = {
   ],
 };
 
-// As the leak check prints data: a path holding a line break prints as one line, never two, and
-// every :: is escaped, since the runner reads a line that starts with :: once it has trimmed more
-// leading characters than JS's \s holds (U+0085 among them).
-const data = (s) => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/::/g, '%3A%3A');
 const items = JSON.parse(readFileSync(ITEMS, 'utf8'));
 // The items read under the key, in the keyed run alone.
 const keyedItem = (it) => ['no-internal-code', 'readme-no-internal-words', 'agents-md-no-internal-words'].includes(it?.reader?.replace(/^file:/, ''));
+// The checklist action, by this repository's own folder or pinned by its full commit.
+const CHECKLIST = /^(?:\.\/checklist|dazzer-io\/\.github\/checklist@[0-9a-f]{40})$/;
+const expr = (v, re) => re.exec(String(v ?? '').trim())?.slice(1);
+// Why the full run cannot carry the keyed states from its caller's wiring, or null when it can.
+const keyedWiring = () => {
+  const f = /^[^/]+\/[^/]+\/(\.github\/workflows\/[^/@]+\.ya?ml)@/.exec(process.env.GITHUB_WORKFLOW_REF ?? '')?.[1];
+  const id = process.env.GITHUB_JOB ?? '';
+  if (!f || !id) return 'GITHUB_WORKFLOW_REF and GITHUB_JOB, which GitHub sets for every step, name no calling workflow and job';
+  const wf = yamlOf(f);
+  const job = isMap(wf?.jobs) ? wf.jobs[id] : undefined;
+  if (!isMap(job)) return `the calling workflow ${f} cannot be read from the checkout with a job ${id}`;
+  const steps = (Array.isArray(job.steps) ? job.steps : []).filter((s) => CHECKLIST.test(String(s?.uses ?? '')) && s?.with?.mode !== 'keyed');
+  if (!steps.length) return `job ${id} of ${f} runs no full checklist step`;
+  for (const s of steps) {
+    const [k] = expr(s.with?.['keyed-result'], /^\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}$/) ?? [];
+    const [k2, o] = expr(s.with?.['keyed-states'], /^\$\{\{\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}$/) ?? [];
+    if (!k || k2 !== k) return `job ${id} of ${f} hands its checklist step keyed-result ${JSON.stringify(s.with?.['keyed-result'] ?? '')} and keyed-states ${JSON.stringify(s.with?.['keyed-states'] ?? '')}, not one keyed job's needs.<job>.result and needs.<job>.outputs.<name>`;
+    if (![].concat(job.needs ?? []).includes(k)) return `job ${id} of ${f} does not need ${k}, the job it takes the keyed result from`;
+    const keyed = isMap(wf.jobs[k]) ? wf.jobs[k] : {};
+    const [sid] = expr(keyed.outputs?.[o], /^\$\{\{\s*steps\.([\w-]+)\.outputs\.keyed-states\s*\}\}$/) ?? [];
+    const step = sid && (Array.isArray(keyed.steps) ? keyed.steps : []).find((x) => x?.id === sid);
+    if (!step || !CHECKLIST.test(String(step.uses ?? '')) || step.with?.mode !== 'keyed') return `job ${k} of ${f} does not hand on as ${o} the keyed-states of a checklist step run with mode: keyed`;
+  }
+  return null;
+};
+const unwired = opt.keyed ? null : keyedWiring();
 // What the keyed run read of its items, carried to the full run as "id=state id=state".
 const CARRIED = ['pass', 'fail', 'waiting', 'n/a'];
 const carried = new Map();
@@ -762,7 +789,7 @@ for (const it of items) {
   // The keyed run's own job result gates these three here, anything but success failing them; on
   // success each is printed and counted as the keyed run read it, an uncarried state failing.
   if (!opt.keyed && keyedItem(it)) {
-    const state = opt['keyed-result'] === 'success' ? carried.get(it.id) : undefined;
+    const state = opt['keyed-result'] === 'success' && !unwired ? carried.get(it.id) : undefined;
     if (state === 'n/a') { say('n/a', it.id, 'read by the keyed run (mode: keyed, in a job of its own): the rule has nothing to apply to here', []); continue; }
     on += 1;
     if (state === 'pass') { say('pass', it.id, 'read by the keyed run (mode: keyed, in a job of its own), whose result is success', []); continue; }
@@ -770,6 +797,7 @@ for (const it of items) {
     failed.push(it.id);
     say('fail', it.id, it.rule, [opt['keyed-result'] !== 'success' ? (opt['keyed-result'] ? `the keyed run did not pass: its result is ${opt['keyed-result']}`
       : 'no keyed run result was handed (--keyed-result, the action\'s keyed-result input): read it with mode: keyed in a job of its own, and hand this run that job\'s result')
+      : unwired ? `the keyed wiring could not be read, so nothing the keyed run read is carried: ${unwired}`
       : state === 'fail' ? 'the keyed run read it fail'
         : `what the keyed run read is unknown, and an unknown is never a pass: ${uncarried ?? `the keyed states handed hold none for ${it.id}`}`]);
     continue;

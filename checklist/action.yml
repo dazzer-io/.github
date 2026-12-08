@@ -22,7 +22,10 @@
 # needs.<keyed job>.result, is success; then it prints and counts each as its keyed-states input,
 # the keyed mode's keyed-states output carried through the keyed job's outputs, says the keyed run
 # read it, and fails one it carries no readable state for, so a full run never reads green, or
-# counts, what no keyed run read so.
+# counts, what no keyed run read so. Nor does it take either input on the caller's word: it reads
+# the calling workflow and job (GITHUB_WORKFLOW_REF, GITHUB_JOB) from the checkout, and fails all
+# three unless that job hands its checklist step a job it needs, whose keyed-states output is a
+# checklist step run with mode: keyed.
 #
 # It passes the calling repository's name, so an item that repository lists in
 # .github/checklist-waiting.json waits only as far as checklist/waiting.json here authorises it.
@@ -57,11 +60,11 @@ inputs:
     required: false
     default: ''
   keyed-result:
-    description: The full mode's gate on CL3, R8 and DA3, the result of the caller's keyed job (needs.<keyed job>.result). Anything but success, empty included, fails them.
+    description: The full mode's gate on CL3, R8 and DA3, the result of the caller's keyed job, written as needs.<keyed job>.result of a job the calling job needs. Anything but success, empty included, fails them, and so does any other wiring the full mode reads in the calling workflow, a value written literally or another job's result.
     required: false
     default: ''
   keyed-states:
-    description: What the keyed mode read of CL3, R8 and DA3, its keyed-states output handed on as a keyed job output (needs.<keyed job>.outputs.<name>). The full mode prints and counts each as carried; absent or unreadable, it fails them.
+    description: What the keyed mode read of CL3, R8 and DA3, written as needs.<keyed job>.outputs.<name>, where that job's output <name> is steps.<id>.outputs.keyed-states of its checklist step run in the keyed mode. The full mode prints and counts each as carried; absent, unreadable or wired otherwise in the calling workflow, it fails them.
     required: false
     default: ''
 outputs:

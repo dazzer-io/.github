@@ -3,5 +3,20 @@
     "support@dazzer.io",
     "security@dazzer.io"
   ],
-  "findings": []
+  "findings": [
+    {
+      "repository": "dazzer-io/dazzer-plugin",
+      "commit": "bef975cd52227e96202114c2457a653613893112",
+      "path": ".github/workflows/engineer-review.yml",
+      "kind": "repositories",
+      "hash": "549b126a44d2d8ea1e8a83f84c961e06aecbb58a699b95806fd65997053149fb"
+    },
+    {
+      "repository": "dazzer-io/dazzer-plugin",
+      "commit": "acb3aa0a889085b35e0dcdda0bc166d199049b44",
+      "path": "plugins/dazzer/hooks/recall.tsx",
+      "kind": "repositories",
+      "hash": "712af54aae651e1104ddf047621a8af5667d8eb6dd736141138f08e92e791fc7"
+    }
+  ]
 }

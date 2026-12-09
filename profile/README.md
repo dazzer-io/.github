@@ -10,6 +10,8 @@
 
 Your team settles something in one AI chat, and the next chat never hears about it. Dazzer keeps what you decide, with who said it and when, and your AI checks it before it answers, in Claude, Codex, Cursor or GitHub Copilot.
 
+Your AI remembers you. Dazzer is how it knows what everyone else on your team decided.
+
 1. In your AI tool, add Dazzer's connection address: https://graph.dazzer.io/mcp
 
 <picture>

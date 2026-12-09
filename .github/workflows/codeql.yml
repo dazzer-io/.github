@@ -81,8 +81,27 @@
 #   - A repository that wants models of its own asks for them here, in the shared scan, where a
 #     change to them is reviewed.
 #
-# WHY IT IS SPLIT IN THREE: analyze, upload and complete.
-#   - analyze runs on the scan machines, by
+# ONE ANALYSIS OF EACH MERGED COMMIT. The merge queue moves the default branch to exactly the commit
+# its own run analysed, so the push that follows would analyse the very same tree with the very same
+# queries again. On that push alone, find names the queued run to reuse, and the analysis is skipped:
+#   - codeql/reuse.mjs names a run only when it is the caller's own CodeQL workflow, its event
+#     merge_group, its head_sha this commit (github.sha), its conclusion success, the shared scan it
+#     called at this run's own commit (job.workflow_sha, read from the run's referenced_workflows),
+#     and every named language's codeql-sarif-<language> artifact of that run there, once and
+#     unexpired (kept 7 days). Anything else, an answer it cannot read included, names none, and the
+#     full analysis runs as on any other event.
+#   - The upload then fetches that run's results by name from that run, with the run's own token
+#     (actions: read), and sends them as it sends its own: under this push's ref and commit, the
+#     same category and the same matrix, so the stored analysis key does not change.
+#   - Pull request and merge-queue runs never reuse, so every change is still analysed in full on
+#     the exact tree the queue merges, before it merges, and main's alerts come from those results.
+#
+# WHY IT IS SPLIT IN FOUR: find, analyze, upload and complete.
+#   - find runs only on a push to the default branch, on GitHub's own ubuntu-latest written as a
+#     literal label, holding actions: read and contents: read alone. Like complete below, it
+#     fetches codeql/ alone from this workflow's own commit (job.workflow_sha, refused when empty)
+#     and runs codeql/reuse.mjs, whose output run names the queued run to reuse, or nothing.
+#   - analyze runs, unless find named a run, on the scan machines, by
 #     ${{ matrix.language == 'javascript-typescript' && github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_8 || matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}:
 #     javascript-typescript on the 8-core scan set, since its analysis, short of processor on the
 #     2-core set, set the merge queue's pace; every other language, done in about a minute, on the
@@ -112,16 +131,19 @@
 #     whatever ran there before it. It checks nothing out and runs no script: one job,
 #     named Upload CodeQL results, takes each language the caller names in turn, fetches that
 #     language's results by name into a folder of its own, failing if they are missing, and hands
-#     them to code scanning under the same category, /language:<language>. It runs only when every
-#     language's analysis succeeded, so a partial scan never passes, for every caller: a failed
+#     them to code scanning under the same category, /language:<language>; when find named a queued
+#     run, it fetches that run's results the same way, from that run. It runs only when every
+#     language's analysis succeeded, or was skipped because find named a run, so a partial scan
+#     never passes, for every caller: a failed
 #     analysis uploads nothing and the run is red; a cancelled one
 #     uploads nothing and the run ends cancelled, not red. An upload that fails after every
 #     analysis passed leaves the languages before it already sent and sends none after it; that
 #     run is red.
 #   - complete, named "CodeQL complete", is the one check a caller requires. It
-#     runs always, after analyze and upload, on GitHub's own ubuntu-latest, and fails unless the
-#     analysis and the upload both succeeded; its name is the same whatever languages a caller
-#     names. The Analyze and upload checks cannot be required in its place: a skipped upload reads
+#     runs always, after find, analyze and upload, on GitHub's own ubuntu-latest, and fails unless
+#     the analysis and the upload both succeeded, or the analysis was skipped because find named a
+#     run and the upload of that run's results succeeded; any other skip stays red. Its name is
+#     the same whatever languages a caller names. The Analyze and upload checks cannot be required in its place: a skipped upload reads
 #     as success to a required-check rule, and a pull request that adds a language to its own
 #     caller fails that leg's guard, skips the upload, and leaves the Analyze checks of the
 #     languages already named green. It costs one GitHub minute a run.
@@ -151,10 +173,11 @@
 # required workflow rule, kept in a private repository, refuses any other caller.
 #
 # test/codeql-shared.test.mjs pins what is scanned and what each job holds, line for line where it
-# matters: a read-only job runs on the scan machines' expression above exactly, the javascript
-# analysis on the 8-core set and every other language on the 2-core set, and holds no secret;
-# the write-token job and the final check run on GitHub's standard label written literally and
-# read no setting; and it runs codeql/decide.mjs against a stand-in API.
+# matters: find holds actions: read and contents: read alone, a read-only job runs on the scan
+# machines' expression above exactly, the javascript analysis on the 8-core set and every other
+# language on the 2-core set, and holds no secret; the write-token job and the final check run on
+# GitHub's standard label written literally and read no setting; and it runs codeql/decide.mjs
+# against a stand-in API. test/codeql-reuse.test.mjs runs codeql/reuse.mjs against planted runs.
 name: CodeQL
 
 on:
@@ -170,8 +193,64 @@ on:
 permissions: {}
 
 jobs:
+  # On a push to the default branch alone: names the merge queue's run of this very commit to reuse
+  # (ONE ANALYSIS OF EACH MERGED COMMIT above), or nothing. Read-only, on GitHub's own machine; its
+  # script is fetched from this workflow's own commit, never the change's.
+  find:
+    name: Find the queued analysis of this commit
+    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.reuse.outputs.run }}
+    steps:
+      # An empty context would leave the checkout below to its defaults, the calling repository
+      # at the change, so the change would choose what main reuses: refused here instead.
+      - name: Name this workflow's own repository and commit
+        id: source
+        env:
+          SOURCE_REPO: ${{ job.workflow_repository }}
+          SOURCE_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$SOURCE_REPO" ]; then
+            echo "::error title=Find the queued analysis::the context job.workflow_repository is empty, so the reuse script's source is unknown"
+            exit 1
+          fi
+          if [ -z "$SOURCE_SHA" ]; then
+            echo "::error title=Find the queued analysis::the context job.workflow_sha is empty, so the reuse script's commit is unknown"
+            exit 1
+          fi
+          echo "repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the reuse script at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repo }}
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ github.token }}
+          path: .codeql-reuse
+          sparse-checkout: codeql
+          persist-credentials: false
+
+      - name: Name the queued run to reuse
+        id: reuse
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LANGUAGES: ${{ inputs.languages }}
+          WORKFLOW_REPOSITORY: ${{ steps.source.outputs.repo }}
+          WORKFLOW_SHA: ${{ steps.source.outputs.sha }}
+        run: node .codeql-reuse/codeql/reuse.mjs
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: find
+    # Skipped only when find named a queued run to reuse: find skipped, failed or naming none
+    # leaves the full analysis, as before it existed.
+    if: ${{ !cancelled() && !needs.find.outputs.run }}
     runs-on: ${{ matrix.language == 'javascript-typescript' && github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_8 || matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
     # The slowest analysis on record was a javascript-typescript analysis of main, 1165 s on
     # GitHub's 2-core ubuntu-latest; the limit is about twice that, since the scan machines fetch
@@ -273,10 +352,11 @@ jobs:
 
   upload:
     name: Upload CodeQL results
-    needs: analyze
-    # Only when every language's analysis succeeded: a partial scan never passes. A
-    # skipped upload reads as success to a required-check rule, so callers require complete's check.
-    if: ${{ needs.analyze.result == 'success' }}
+    needs: [find, analyze]
+    # Only when every language's analysis succeeded, or was skipped because find named a queued run
+    # to reuse: a partial scan never passes. A skipped upload reads as success to a required-check
+    # rule, so callers require complete's check.
+    if: ${{ !cancelled() && (needs.analyze.result == 'success' || needs.analyze.result == 'skipped' && needs.find.result == 'success' && needs.find.outputs.run != '') }}
     # GitHub's own standard machine, by a literal label: this job holds a write token.
     runs-on: ubuntu-latest
     # Each upload waits for code scanning to process it, at most 155 s by the action's own backoff
@@ -299,6 +379,8 @@ jobs:
     # analyses per analysis key (.github/workflows/codeql.yml:upload, the job id) and environment
     # (the matrix), so another environment would start a new set and leave the old one standing
     # on main, its alerts never closed.
+    # When find named a queued run, each fetch reads that run's artifact with the run's own token
+    # (actions: read); otherwise it is handed no token and reads this run's, as before.
     steps:
       - name: Fetch the results of actions
         if: ${{ contains(fromJSON(inputs.languages), 'actions') }}
@@ -306,6 +388,8 @@ jobs:
         with:
           name: codeql-sarif-actions
           path: ${{ runner.temp }}/codeql-sarif-actions
+          github-token: ${{ needs.find.outputs.run && github.token || '' }}
+          run-id: ${{ needs.find.outputs.run }}
 
       - name: Upload the results of actions under its category
         if: ${{ contains(fromJSON(inputs.languages), 'actions') }}
@@ -321,6 +405,8 @@ jobs:
         with:
           name: codeql-sarif-javascript-typescript
           path: ${{ runner.temp }}/codeql-sarif-javascript-typescript
+          github-token: ${{ needs.find.outputs.run && github.token || '' }}
+          run-id: ${{ needs.find.outputs.run }}
 
       - name: Upload the results of javascript-typescript under its category
         if: ${{ contains(fromJSON(inputs.languages), 'javascript-typescript') }}
@@ -336,6 +422,8 @@ jobs:
         with:
           name: codeql-sarif-python
           path: ${{ runner.temp }}/codeql-sarif-python
+          github-token: ${{ needs.find.outputs.run && github.token || '' }}
+          run-id: ${{ needs.find.outputs.run }}
 
       - name: Upload the results of python under its category
         if: ${{ contains(fromJSON(inputs.languages), 'python') }}
@@ -346,14 +434,15 @@ jobs:
           matrix: '{"language":"python"}'
 
   # The one check a caller requires: it fails unless every analysis and every upload
-  # succeeded, whatever languages were named, and then unless no serious alert is open on the
+  # succeeded, or the analysis was skipped for a queued run find named and its upload succeeded,
+  # whatever languages were named, and then unless no serious alert is open on the
   # judged ref that is not open on its base (codeql/decide.mjs). Its first step reads nothing but
   # the results of analyze and upload, passed to its script through env; the decision script is
   # fetched from this workflow's own commit, never the change's, and reads the alerts with the
   # run's own token, read-only.
   complete:
     name: CodeQL complete
-    needs: [analyze, upload]
+    needs: [find, analyze, upload]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -365,9 +454,14 @@ jobs:
         env:
           ANALYZE: ${{ needs.analyze.result }}
           UPLOAD: ${{ needs.upload.result }}
+          REUSED: ${{ needs.find.outputs.run }}
         run: |
           if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then
             echo "Every language was analysed and uploaded."
+            exit 0
+          fi
+          if [ "$ANALYZE" = skipped ] && [ -n "$REUSED" ] && [ "$UPLOAD" = success ]; then
+            echo "Every language's analysis of this commit was reused from queued run $REUSED and uploaded."
             exit 0
           fi
           echo "::error::The scan is not complete: analysis $ANALYZE, upload $UPLOAD."

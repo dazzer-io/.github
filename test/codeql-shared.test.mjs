@@ -32,7 +32,12 @@
 //     output and results paths by value; so a key this test does not name (an env:, defaults:,
 //     concurrency:, environment:, if: or continue-on-error:, a download's github-token or run-id)
 //     is refused, and a > block is read folded, as GitHub reads it;
-//   - its three jobs, analyze, upload and complete, line for line where it matters: analyze holds
+//   - its four jobs, find, analyze, upload and complete, line for line where it matters: find runs
+//     on a push to the default branch alone, on GitHub's ubuntu-latest, holding actions: read and
+//     contents: read and nothing more, refuses an empty job.workflow_repository or job.workflow_sha
+//     (run here under bash), fetches the codeql folder alone at that commit and runs
+//     codeql/reuse.mjs, giving its output run as the job's (test/codeql-reuse.test.mjs runs the
+//     script); no job but upload holds a write; analyze, skipped only when find named a run, holds
 //     contents: read and actions: read and nothing more, runs one language per matrix entry, read
 //     from the input, and runs the guard, the trusted-publisher step and then exactly four steps (a
 //     checkout of one commit keeping no credential, CodeQL's init with build-mode none, the
@@ -43,15 +48,18 @@
 //     fixed name) and no matrix, runs on GitHub's own ubuntu-latest, written as
 //     a literal label, is the only job holding security-events: write (which keeps the write
 //     off our own machines), runs only when every language's analysis succeeded
-//     (if: needs.analyze.result == 'success'), so a partial scan never passes, checks nothing out, and for each language the guard takes, in turn and only when the
-//     caller names it, fetches that language's results by name into a folder of its own and hands
+//     or was skipped because find named a run, so a partial scan never passes, checks nothing out,
+//     and for each language the guard takes, in turn and only when the caller names it, fetches
+//     that language's results by name, from the run find named with the run's own token or else
+//     from this run with no token, into a folder of its own and hands
 //     them to code scanning under the category /language:<language> and the matrix
 //     {"language":"<language>"}, the environment its analyses are stored under, so for every list a caller
 //     may name, each named language is sent once under its own category; complete, named CodeQL
 //     complete whatever languages
-//     a caller names, runs always after both on GitHub's ubuntu-latest holding contents: read and
-//     security-events: read alone, and its first script, taking the two results through env alone
-//     and holding no ${{ }}, passes only when both succeeded: the one check a caller requires;
+//     a caller names, runs always after the three on GitHub's ubuntu-latest holding contents: read
+//     and security-events: read alone, and its first script, taking the two results and find's run
+//     through env alone and holding no ${{ }}, passes only when both succeeded, or the analysis was
+//     skipped for a run find named and the upload succeeded: the one check a caller requires;
 //     then it refuses an empty job.workflow_repository or job.workflow_sha (run here under bash),
 //     fetches the codeql folder alone at that commit with the run's own token, keeping no
 //     credential, and runs codeql/decide.mjs with the run's own token (github.token);
@@ -149,14 +157,23 @@ const COMPLETE = [
   '  echo "Every language was analysed and uploaded."',
   '  exit 0',
   'fi',
+  'if [ "$ANALYZE" = skipped ] && [ -n "$REUSED" ] && [ "$UPLOAD" = success ]; then',
+  '  echo "Every language\'s analysis of this commit was reused from queued run $REUSED and uploaded."',
+  '  exit 0',
+  'fi',
   'echo "::error::The scan is not complete: analysis $ANALYZE, upload $UPLOAD."',
   'exit 1',
   '',
 ].join('\n');
 const RESULTS_OF_A_JOB = ['success', 'failure', 'cancelled', 'skipped', ''];
-const completeStatus = (script, analyze, upload) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
-  env: { PATH: process.env.PATH, ANALYZE: analyze, UPLOAD: upload }, stdio: 'ignore',
+// find's output: no run named, or a queued run's id.
+const FOUND = ['', '7690'];
+const completeStatus = (script, analyze, upload, reused) => spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+  env: { PATH: process.env.PATH, ANALYZE: analyze, UPLOAD: upload, REUSED: reused }, stdio: 'ignore',
 }).status;
+// The only results the final job passes on: both succeeded, or the analysis was skipped for a
+// queued run find named and its upload succeeded. Any other skip stays red.
+const COMPLETE_PASSES = [['success', 'success', ''], ['success', 'success', '7690'], ['skipped', 'success', '7690']];
 // The header of the run: value of the step named `name`, as written: a script is a literal | block,
 // so a folded > block, which GitHub joins into one line, is refused by its header too.
 function runHeaderOf(doc, text, name) {
@@ -211,6 +228,36 @@ const FETCH_WITH = {
 const DECIDE_NAME = 'Refuse a serious alert the base does not have';
 const DECIDE_RUN = `node ${DECIDE_DIR}/codeql/decide.mjs`;
 const COMPLETE_GRANT = { contents: 'read', 'security-events': 'read' };
+
+// The finder: on a push to the default branch alone, read-only on GitHub's machine, its script
+// fetched from this workflow's own commit like the decision script, its output the run to reuse.
+const FIND_NAME = 'Find the queued analysis of this commit';
+const FIND_KEYS = ['name', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'outputs', 'steps'];
+const FIND_IF = "${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}";
+const FIND_GRANT = { actions: 'read', contents: 'read' };
+const FIND_OUTPUTS = { run: '${{ steps.reuse.outputs.run }}' };
+const FIND_SOURCE = SOURCE.replaceAll('title=CodeQL complete', 'title=Find the queued analysis').replaceAll("the decision script's", "the reuse script's");
+const REUSE_DIR = '.codeql-reuse';
+const FIND_FETCH_NAME = 'Fetch the reuse script at that commit';
+const FIND_FETCH_WITH = { ...FETCH_WITH, path: REUSE_DIR };
+const REUSE_NAME = 'Name the queued run to reuse';
+const REUSE_ENV = {
+  GITHUB_TOKEN: '${{ github.token }}',
+  LANGUAGES: '${{ inputs.languages }}',
+  WORKFLOW_REPOSITORY: '${{ steps.source.outputs.repo }}',
+  WORKFLOW_SHA: '${{ steps.source.outputs.sha }}',
+};
+const REUSE_RUN = `node ${REUSE_DIR}/codeql/reuse.mjs`;
+// analyze runs unless find named a run; the upload runs when every analysis succeeded, or when
+// the analysis was skipped for a run find named; each fetch reads the named run's artifact with
+// the run's own token, or this run's with none.
+const ANALYZE_IF = '${{ !cancelled() && !needs.find.outputs.run }}';
+const FROM_FIND = { 'github-token': "${{ needs.find.outputs.run && github.token || '' }}", 'run-id': '${{ needs.find.outputs.run }}' };
+// The header of the run: value at `at` in the document, as written.
+function headerAt(doc, text, at) {
+  const run = doc.getIn(at, true);
+  return run?.range ? `run: ${text.slice(run.range[0]).split('\n')[0].trim()}` : null;
+}
 
 // The trusted publishers. The analysis of actions, and of no other
 // language, adds dazzer-io to trustedActionsOwnerDataModel, the list github/codeql's
@@ -364,7 +411,7 @@ const STEP_KEYS = ['name', 'uses', 'with'];
 const GUARD_KEYS = ['name', 'env', 'run'];
 const COMPLETE_KEYS = ['name', 'needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'steps'];
 const TOP_KEYS = ['name', 'on', 'permissions', 'jobs'];
-const ANALYZE_KEYS = ['name', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'];
+const ANALYZE_KEYS = ['name', 'needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'strategy', 'steps'];
 // One upload job for every language, so no strategy: each language's fetch and upload are a pair
 // of steps, run only when the caller names the language, its results in a folder of its own.
 const UPLOAD_KEYS = ['name', 'needs', 'if', 'runs-on', 'timeout-minutes', 'permissions', 'steps'];
@@ -433,7 +480,7 @@ const SEEN = [
 const NARROWED = 'the scan was narrowed';
 // Every list of the languages the guard takes a caller may name, each in the guard's order.
 const LISTS = ALLOWED.reduce((all, l) => [...all, ...all.map((x) => [...x, l])], [[]]).filter((x) => x.length);
-const ALL_SUCCEEDED = "${{ needs.analyze.result == 'success' }}";
+const ALL_SUCCEEDED = "${{ !cancelled() && (needs.analyze.result == 'success' || needs.analyze.result == 'skipped' && needs.find.result == 'success' && needs.find.outputs.run != '') }}";
 // What the scan leaves out: test files, which are never shipped, though each of their alerts stood
 // open as a finding to answer. The list sits inline in init's config, in this file, so no scanned
 // change can edit it; the config holds paths-ignore alone, so production code keeps the same queries.
@@ -482,9 +529,14 @@ function judgeShared(text) {
     no('languages as a required string input, holding description, required and type alone', `languages reads ${show(input)}, and a caller must name its languages, a JSON list in a string`);
   }
   if (!same(top.permissions, {})) no('no token at the workflow\'s top (permissions: {}), each job naming its own grant', `the workflow grants ${show(top.permissions)}`);
-  if (!exactly(top.jobs, ['analyze', 'upload', 'complete'])) {
-    no('the three jobs analyze, upload and complete', `its jobs are ${show(keysOf(top.jobs))}`);
+  if (!exactly(top.jobs, ['find', 'analyze', 'upload', 'complete'])) {
+    no('the four jobs find, analyze, upload and complete', `its jobs are ${show(keysOf(top.jobs))}`);
     return refusals;
+  }
+  // No job but upload holds a write.
+  for (const [id, job] of Object.entries(top.jobs)) {
+    const p = job?.permissions;
+    if (id !== 'upload' && (typeof p !== 'object' || p === null || Object.values(p).some((v) => v !== 'read'))) no('the upload job as the only job holding a write', `job ${id} grants ${show(p)}`);
   }
   const stepsOf = (steps, name, want, keysFor = () => STEP_KEYS) => {
     if (!same(steps.map(actionOf), want)) no(`the ${name}'s steps, exactly ${want.join(', ')}`, `its steps use ${show(steps.map(actionOf))}`);
@@ -495,9 +547,38 @@ function judgeShared(text) {
     return steps;
   };
 
+  // The finder: a push to the default branch alone, read-only, on GitHub's machine, its script
+  // fetched from this workflow's own commit.
+  const f = top.jobs.find;
+  if (!exactly(f, FIND_KEYS)) no(`the find job holding exactly ${FIND_KEYS.join(', ')}`, `it holds ${show(keysOf(f))}`);
+  if (f.name !== FIND_NAME) no(`${FIND_NAME} as the find job's name`, `it is named ${show(f.name)}`);
+  if (f.if !== FIND_IF) no(`the find job running on a push to the default branch alone (if: ${FIND_IF})`, `its if: reads ${show(f.if)}, and pull request and merge-queue runs never reuse`);
+  if (f['runs-on'] !== 'ubuntu-latest') no('ubuntu-latest, written as a literal label, as the find job\'s machine', `it reads ${show(f['runs-on'])}`);
+  if (!same(f.permissions, FIND_GRANT)) no('actions: read and contents: read as the find job\'s token, and nothing else', `it grants ${show(f.permissions)}`);
+  if (!same(f.outputs, FIND_OUTPUTS)) no(`the find job's one output, run: ${FIND_OUTPUTS.run}`, `its outputs read ${show(f.outputs)}`);
+  const fsteps = Array.isArray(f.steps) ? f.steps : [];
+  const [fsource, ffetch, freuse] = fsteps;
+  if (fsteps.length !== 3) no('the find job\'s three steps: the source named, the script fetched and run', `it has ${fsteps.length} steps`);
+  if (!exactly(fsource, ['name', 'id', 'env', 'run']) || fsource?.name !== SOURCE_NAME || fsource?.id !== 'source' || !same(fsource?.env, SOURCE_ENV) || fsource?.run !== FIND_SOURCE) {
+    no(`the find job's first step, ${SOURCE_NAME}, id source, reading job.workflow_repository and job.workflow_sha through env alone, its script exactly as this test holds it`, `it reads ${show(fsource)}`);
+  }
+  const fsourceHeader = headerAt(doc, text, ['jobs', 'find', 'steps', 0, 'run']);
+  if (fsourceHeader !== 'run: |') no('the find job\'s source script written as a literal block (run: |)', `its run: line reads ${show(fsourceHeader)}`);
+  if (typeof fsource?.run === 'string') {
+    const cases = [['', 'abc'], ['example-org/.github', ''], ['', '']].filter(([r, s]) => sourceRun(fsource.run, r, s).status === 0);
+    if (cases.length) no('the find job\'s source step refusing an empty job.workflow_repository or job.workflow_sha', `run under bash, it passes on ${show(cases)}, and an empty one leaves the checkout to its defaults, the change itself`);
+  }
+  if (!exactly(ffetch, STEP_KEYS) || ffetch?.name !== FIND_FETCH_NAME || actionOf(ffetch) !== 'actions/checkout' || !same(ffetch?.with, FIND_FETCH_WITH)) {
+    no(`the reuse script fetched from this workflow's own commit, the codeql folder alone, with the run's own token and keeping no credential (${show(FIND_FETCH_WITH)})`, `the find job's second step reads ${show(ffetch)}`);
+  }
+  if (!exactly(freuse, ['name', 'id', 'env', 'run']) || freuse?.name !== REUSE_NAME || freuse?.id !== 'reuse' || !same(freuse?.env, REUSE_ENV) || freuse?.run !== REUSE_RUN) {
+    no(`the find job's third step, ${REUSE_NAME}, id reuse, running ${REUSE_RUN} with exactly ${show(REUSE_ENV)}`, `it reads ${show(freuse)}`);
+  }
+
   // The analysis: one language per entry, read-only, on the scan machines, four steps.
   const a = top.jobs.analyze;
-  if (!exactly(a, ANALYZE_KEYS)) no(`the analysis job holding exactly ${ANALYZE_KEYS.join(', ')}`, `it holds ${show(keysOf(a))}, and a key it does not name (an if:, an environment:, an env:) changes when or how it scans`);
+  if (!exactly(a, ANALYZE_KEYS)) no(`the analysis job holding exactly ${ANALYZE_KEYS.join(', ')}`, `it holds ${show(keysOf(a))}, and a key it does not name (an environment:, an env:) changes when or how it scans`);
+  if (a.needs !== 'find' || a.if !== ANALYZE_IF) no(`the analysis waiting on find and running unless find named a run to reuse (if: ${ANALYZE_IF})`, `its needs: reads ${show(a.needs)} and its if: ${show(a.if)}`);
   if (a['runs-on'] !== SCAN) no(`${SCAN} as the analysis job's machine`, `it reads ${show(a['runs-on'])}, and the scan machines hold the analysis, GitHub's while the settings are empty`);
   // Which machine each language's analysis gets, for every way a caller may see the settings: the
   // javascript analysis on the 8-core set, every other language on the 2-core set, an empty
@@ -622,13 +703,13 @@ function judgeShared(text) {
   if (u.name !== UPLOAD_NAME) no(`${UPLOAD_NAME} as the upload job's name, one fixed name, whatever languages a caller names`, `it is named ${show(u.name)}`);
   if (u['runs-on'] !== 'ubuntu-latest') no('ubuntu-latest, written as a literal label, as the upload job\'s machine', `it reads ${show(u['runs-on'])}, and the one job holding security-events: write stays on GitHub's computers`);
   if (!same(u.permissions, { contents: 'read', actions: 'read', 'security-events': 'write' })) no('contents: read, actions: read and security-events: write as the upload job\'s token, and nothing else', `it grants ${show(u.permissions)}`);
-  if (u.needs !== 'analyze') no('the upload waiting on the analysis', `its needs: reads ${show(u.needs)}`);
-  if (u.if !== ALL_SUCCEEDED) no(`the upload running only when every language's analysis succeeded (if: ${ALL_SUCCEEDED})`, `its if: reads ${show(u.if)}, and a partial scan never passes: a failed analysis uploads nothing and the run is red, a cancelled one uploads nothing and the run ends cancelled`);
+  if (!same(u.needs, ['find', 'analyze'])) no('the upload waiting on find and the analysis', `its needs: reads ${show(u.needs)}`);
+  if (u.if !== ALL_SUCCEEDED) no(`the upload running only when every language's analysis succeeded, or was skipped for a run find named (if: ${ALL_SUCCEEDED})`, `its if: reads ${show(u.if)}, and a partial scan never passes: a failed analysis uploads nothing and the run is red, a cancelled one uploads nothing and the run ends cancelled`);
   const usteps = stepsOf(Array.isArray(u.steps) ? u.steps : [], 'upload', ALLOWED.flatMap(() => ['actions/download-artifact', `${CODEQL}upload-sarif`]), () => UPLOAD_STEP_KEYS);
   ALLOWED.forEach((l, k) => {
     const [fetch, send] = [usteps[2 * k], usteps[2 * k + 1]];
     if (fetch?.if !== NAMED(l) || send?.if !== NAMED(l)) no(`the fetch and the upload of ${l}'s results running when the caller names ${l} (if: ${NAMED(l)})`, `their if: lines read ${show(fetch?.if)} and ${show(send?.if)}`);
-    if (!same(fetch?.with, { name: `codeql-sarif-${l}`, path: SENT(l) })) no(`the artifact codeql-sarif-${l} of this run fetched by name and path alone, into ${SENT(l)}, a folder of its own, so a missing one fails the upload`, `download-artifact takes ${show(fetch?.with)}`);
+    if (!same(fetch?.with, { name: `codeql-sarif-${l}`, path: SENT(l), ...FROM_FIND })) no(`the artifact codeql-sarif-${l} of this run, or of the run find named, fetched by name, path, ${show(FROM_FIND)} alone, into ${SENT(l)}, a folder of its own, so a missing one fails the upload`, `download-artifact takes ${show(fetch?.with)}`);
     if (!same(send?.with, { sarif_file: SENT(l), category: `/language:${l}`, matrix: MATRIX_FOR(l) })) no(`upload-sarif sending ${l}'s fetched results from ${SENT(l)} under the category /language:${l} and the matrix ${MATRIX_FOR(l)}, and nothing else`, `upload-sarif takes ${show(send?.with)}`);
     let env = null;
     try { env = JSON.parse(send?.with?.matrix ?? ''); } catch { /* refused below */ }
@@ -655,14 +736,14 @@ function judgeShared(text) {
   const c = top.jobs.complete;
   if (!exactly(c, COMPLETE_KEYS)) no(`the final job complete holding exactly ${COMPLETE_KEYS.join(', ')}`, `it holds ${show(keysOf(c))}`);
   if (c.name !== 'CodeQL complete') no('CodeQL complete as the final job\'s name, the same whatever languages a caller names', `it is named ${show(c.name)}, and a caller requires that one check by name`);
-  if (!same(c.needs, ['analyze', 'upload'])) no('the final job needing both the analysis and the upload', `its needs: reads ${show(c.needs)}`);
+  if (!same(c.needs, ['find', 'analyze', 'upload'])) no('the final job needing find, the analysis and the upload', `its needs: reads ${show(c.needs)}`);
   if (c.if !== '${{ always() }}') no('the final job running always (if: ${{ always() }})', `its if: reads ${show(c.if)}, and a check that is skipped reads as success to a required-check rule`);
   if (c['runs-on'] !== 'ubuntu-latest') no('ubuntu-latest, written as a literal label, as the final job\'s machine', `it reads ${show(c['runs-on'])}`);
   if (!same(c.permissions, COMPLETE_GRANT)) no('contents: read and security-events: read as the final job\'s token, and nothing else', `it grants ${show(c.permissions)}, and it reads the alerts and fetches its script, writing nothing`);
   const csteps = Array.isArray(c.steps) ? c.steps : [];
   const [done, source, fetch, decide, ...more] = csteps;
-  if (!exactly(done, GUARD_KEYS) || done?.name !== COMPLETE_NAME || !same(done?.env, { ANALYZE: '${{ needs.analyze.result }}', UPLOAD: '${{ needs.upload.result }}' })) {
-    no(`the final job's first step, named ${COMPLETE_NAME}, passing the two results through env alone`, `its steps read ${show(c.steps)}`);
+  if (!exactly(done, GUARD_KEYS) || done?.name !== COMPLETE_NAME || !same(done?.env, { ANALYZE: '${{ needs.analyze.result }}', UPLOAD: '${{ needs.upload.result }}', REUSED: '${{ needs.find.outputs.run }}' })) {
+    no(`the final job's first step, named ${COMPLETE_NAME}, passing the two results and find's run through env alone`, `its steps read ${show(c.steps)}`);
   }
   if (more.length || csteps.length !== 4) no('the final job\'s four steps: the results refused, the source named, the script fetched and run', `it has ${csteps.length} steps`);
   if (!exactly(source, ['name', 'id', 'env', 'run']) || source?.name !== SOURCE_NAME || source?.id !== 'source' || !same(source?.env, SOURCE_ENV)) {
@@ -688,11 +769,11 @@ function judgeShared(text) {
   if (done?.run !== COMPLETE) no('the final job\'s script exactly as this test holds it', `it reads ${show(done?.run)}`);
   const doneHeader = runHeaderOf(doc, text, COMPLETE_NAME);
   if (doneHeader !== 'run: |') no('the final job\'s script written as a literal block (run: |)', `its run: line reads ${show(doneHeader)}`);
-  const passes = RESULTS_OF_A_JOB.flatMap((x) => RESULTS_OF_A_JOB.map((y) => [x, y])).filter(([x, y]) => typeof done?.run === 'string' && completeStatus(done.run, x, y) === 0);
-  if (!same(passes, [['success', 'success']])) no('a final job passing only when the analysis and the upload both succeeded', `run under bash, it passes on ${show(passes)}`);
+  const passes = RESULTS_OF_A_JOB.flatMap((x) => RESULTS_OF_A_JOB.flatMap((y) => FOUND.map((z) => [x, y, z]))).filter(([x, y, z]) => typeof done?.run === 'string' && completeStatus(done.run, x, y, z) === 0);
+  if (!same(passes, COMPLETE_PASSES)) no('a final job passing only when the analysis and the upload both succeeded, or the analysis was skipped for a run find named and the upload succeeded', `run under bash, it passes on ${show(passes)}`);
 
   // Every action by commit, wherever its step sits; CodeQL's three by one pin.
-  const used = [...(Array.isArray(a.steps) ? a.steps : []), ...usteps, ...csteps].filter((st) => st?.uses !== undefined);
+  const used = [...fsteps, ...(Array.isArray(a.steps) ? a.steps : []), ...usteps, ...csteps].filter((st) => st?.uses !== undefined);
   for (const st of used) {
     if (!/^[0-9a-f]{40}$/.test(refOf(st))) no(`a commit as the ref of ${actionOf(st)}`, `it is used at ${show(st?.uses)}`);
   }
@@ -823,7 +904,7 @@ plant('defaults: at the top', ATOP(['defaults:', '  run:', '    shell: bash']), 
 plant('concurrency: at the top', ATOP(['concurrency:', '  group: codeql', '  cancel-in-progress: true']), /the workflow's top holding exactly/);
 plant('a write at the top', (t) => t.replace('\npermissions: {}\n', '\npermissions: write-all\n'), /no token at the workflow's top/);
 plant('a read at the top', (t) => t.replace('\npermissions: {}\n', '\npermissions:\n  contents: read\n'), /no token at the workflow's top/);
-plant('a fourth job', (t) => `${t.trimEnd()}\n\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n`, /the three jobs analyze, upload and complete/);
+plant('a fifth job', (t) => `${t.trimEnd()}\n\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n`, /the four jobs find, analyze, upload and complete/);
 // A trigger other than workflow_call, and workflow_call's shape.
 plant('a pull_request trigger beside workflow_call', (t) => t.replace('on:\n  workflow_call:\n', 'on:\n  pull_request:\n  workflow_call:\n'), /workflow_call as the only trigger/);
 plant('push in place of workflow_call', (t) => replaceTopKey(t, 'on', ['on:', '  push:']), /workflow_call as the only trigger/);
@@ -832,13 +913,13 @@ plant('a second input', (t) => t.replace('        type: string\n', '        type
 plant('the languages input not required', (t) => t.replace('        required: true\n', '        required: false\n'), /languages as a required string input/);
 plant('the languages input with a default', (t) => t.replace('        type: string\n', '        type: string\n        default: "[]"\n'), /languages as a required string input/);
 // A secret, read, declared or read whole, on any line GitHub reads.
-plant('a secret read by the checkout', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          token: ${SECRET}\n`), /free of secrets in the shared scan \S+: line \d+ reads token: \$\{\{ secrets\.SCAN_TOKEN/);
+plant('a secret read by the checkout', inJob('analyze', KEEP_NO_CREDENTIAL.trimEnd(), `${KEEP_NO_CREDENTIAL}          token: ${SECRET}`), /free of secrets in the shared scan \S+: line \d+ reads token: \$\{\{ secrets\.SCAN_TOKEN/);
 plant('a secret declared under workflow_call', (t) => t.replace('  workflow_call:\n', '  workflow_call:\n    secrets:\n      SCAN_TOKEN:\n        required: false\n'), /free of secrets in the shared scan \S+: line \d+ reads secrets:/);
 plant('the whole secrets context in an env at the top', ATOP(['env:', '  ALL: ${{ toJSON(secrets) }}']), /free of secrets in the shared scan \S+: line \d+ reads ALL: \$\{\{ toJSON\(secrets\) \}\}/);
 plant('a secret on a # line inside a | block of upload-artifact\'s input', intoWith('actions/upload-artifact', ['          compression-level: |', `            # ${SECRET}`]), /free of secrets in the shared scan \S+: line \d+ reads # \$\{\{ secrets\.SCAN_TOKEN \}\}/);
 // A setting other than the four.
 plant('the analysis on the other runner setting', (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ vars.OTHER_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads runs-on: \$\{\{ vars\.OTHER_RUNNER_2/);
-plant('another setting read in a step', (t) => t.replace(KEEP_NO_CREDENTIAL, `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}\n`), /SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
+plant('another setting read in a step', inJob('analyze', KEEP_NO_CREDENTIAL.trimEnd(), `${KEEP_NO_CREDENTIAL}          ref: \${{ vars.SCAN_REF }}`), /SCAN_QUEUE_RUNNER_8, SCAN_RUNNER_8, SCAN_QUEUE_RUNNER_2 and SCAN_RUNNER_2 as the only settings it reads in the shared scan \S+: line \d+ reads ref: \$\{\{ vars\.SCAN_REF/);
 // The analysis's machine, language by language.
 const MACHINE_PINNED = new RegExp(`${escaped(SCAN)} as the analysis job's machine`);
 plant('the javascript-typescript leg on the 2-core text', inJob('analyze', `    runs-on: ${SCAN}`, `    runs-on: ${SCAN_2}`), [MACHINE_PINNED, /the javascript-typescript analysis on the 8-core scan set, SCAN_RUNNER_8, with both settings set in the shared scan \S+: the javascript analysis runs on the two-core scan machine/]);
@@ -849,13 +930,15 @@ plant('the 8-core set with no fall-through for other languages', inJob('analyze'
 // The analysis job.
 plant('a write on the analysis job', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}      security-events: write\n`), /read-only token on the analysis job/);
 plant('write-all on the analysis job', (t) => t.replace(ANALYZE_GRANT, '    permissions: write-all\n'), /read-only token on the analysis job/);
-plant('a skipped analysis (if: on the analysis job)', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}    if: false\n`), /the analysis job holding exactly name, runs-on/);
-plant('environment: on the analysis job', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}    environment: scan\n`), /the analysis job holding exactly name, runs-on/);
+plant('a skipped analysis (if: false on the analysis job)', inJob('analyze', `    if: ${ANALYZE_IF}`, '    if: false'), /the analysis waiting on find and running unless find named a run to reuse/);
+plant('the analysis without its if:', inJob('analyze', `    if: ${ANALYZE_IF}`, ''), [/the analysis job holding exactly name, needs, if, runs-on/, /the analysis waiting on find and running unless find named a run to reuse .*its if: undefined/]);
+plant('the analysis not waiting on find', inJob('analyze', '    needs: find', '    needs: []'), /the analysis waiting on find/);
+plant('environment: on the analysis job', (t) => t.replace(ANALYZE_GRANT, `${ANALYZE_GRANT}    environment: scan\n`), /the analysis job holding exactly name, needs, if, runs-on/);
 plant('the analysis on a literal GitHub label', inJob('analyze', `    runs-on: ${SCAN}`, '    runs-on: ubuntu-latest'), MACHINE_PINNED);
 plant('fail-fast on the analysis', inJob('analyze', '      fail-fast: false', '      fail-fast: true'), /one analysis per language, the strategy exactly/);
 plant('a fifth step on the analysis', ((t) => t.replace('          retention-days: 7\n', '          retention-days: 7\n\n      - name: Extra\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n')), /the analysis's steps, exactly actions\/checkout/);
 plant('env: on a step of the analysis', (t) => t.replace('      - name: Initialize CodeQL\n', '      - name: Initialize CodeQL\n        env:\n          CODEQL_EXTRACTOR_JAVASCRIPT_OPTION_SKIP_TYPES: "true"\n'), /step github\/codeql-action\/init of the analysis holding exactly name, uses, with/);
-plant('a checkout keeping its credential', (t) => t.replace(KEEP_NO_CREDENTIAL, '          persist-credentials: true\n'), /a checkout of one commit keeping no credential/);
+plant('a checkout keeping its credential', inJob('analyze', KEEP_NO_CREDENTIAL.trimEnd(), '          persist-credentials: true'), /a checkout of one commit keeping no credential/);
 plant('a narrower query suite', (t) => t.replace('queries: security-extended', 'queries: security-and-quality-lite'), [/security-extended suite/, /the security-extended suite on every analysis in the shared scan \S+: the scan was narrowed/]);
 plant('the query suite dropped', (t) => t.replace('          queries: security-extended\n', ''), [/the security-extended suite on every analysis in the shared scan \S+: the scan was narrowed: init's queries read undefined/]);
 plant('javascript-typescript dropped from the scan', (t) => t.replace('  actions | javascript-typescript | python) ;;', '  actions | python) ;;'), [/a guard taking exactly/, /every language it scanned, actions, javascript-typescript, python, still taken in the shared scan \S+: the scan was narrowed: .* refuses \["javascript-typescript"\]/]);
@@ -873,25 +956,27 @@ plant('another input on upload-artifact', intoWith('actions/upload-artifact', ['
 plant('the upload on the scan machines', inJob('upload', '    runs-on: ubuntu-latest', `    runs-on: ${SCAN}`), /ubuntu-latest, written as a literal label, as the upload job's machine/);
 plant('the upload only on a push', inJob('upload', `    if: ${ALL_SUCCEEDED}`, "    if: github.event_name == 'push'"), /the upload running only when every language's analysis succeeded/);
 plant('the upload on a partial result', inJob('upload', `    if: ${ALL_SUCCEEDED}`, '    if: ${{ !cancelled() }}'), /the upload running only when every language's analysis succeeded/);
-plant('continue-on-error on the upload job', inJob('upload', '    needs: analyze', '    needs: analyze\n    continue-on-error: true'), /the upload job holding exactly name, needs, if/);
+plant('the upload on a skipped analysis with no run named', inJob('upload', `    if: ${ALL_SUCCEEDED}`, "    if: ${{ !cancelled() && (needs.analyze.result == 'success' || needs.analyze.result == 'skipped') }}"), /the upload running only when every language's analysis succeeded, or was skipped for a run find named/);
+plant('continue-on-error on the upload job', inJob('upload', '    needs: [find, analyze]', '    needs: [find, analyze]\n    continue-on-error: true'), /the upload job holding exactly name, needs, if/);
 plant('the upload without security-events: write', inJob('upload', '      security-events: write', '      security-events: read'), /security-events: write as the upload job's token/);
-plant('the upload not waiting on the analysis', inJob('upload', '    needs: analyze', '    needs: []'), /the upload waiting on the analysis/);
-plant('a matrix on the upload again', inJob('upload', '    needs: analyze', `    needs: analyze\n    strategy:\n      fail-fast: false\n      matrix:\n        language: ${LANGUAGES}`), /the upload job holding exactly name, needs, if, runs-on, timeout-minutes, permissions, steps in the shared scan \S+: it holds .*strategy/);
+plant('the upload not waiting on the analysis', inJob('upload', '    needs: [find, analyze]', '    needs: [find]'), /the upload waiting on find and the analysis/);
+plant('a matrix on the upload again', inJob('upload', '    needs: [find, analyze]', `    needs: [find, analyze]\n    strategy:\n      fail-fast: false\n      matrix:\n        language: ${LANGUAGES}`), /the upload job holding exactly name, needs, if, runs-on, timeout-minutes, permissions, steps in the shared scan \S+: it holds .*strategy/);
 plant('the upload named per language', inJob('upload', `    name: ${UPLOAD_NAME}`, `    name: ${UPLOAD_NAME} (\${{ inputs.languages }})`), /Upload CodeQL results as the upload job's name, one fixed name, whatever languages a caller names/);
 plant('a checkout on the upload', (t) => t.replace('      - name: Fetch the results of actions\n', '      - name: Check out\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n\n      - name: Fetch the results of actions\n'), /the upload's steps, exactly actions\/download-artifact/);
 plant('python\'s upload dropped', (t) => { const all = t.split('\n'); const at = all.indexOf('      - name: Upload the results of python under its category'); if (at < 0) return t; let end = at + 1; while (end < all.length && all[end] !== '') end++; return [...all.slice(0, at), ...all.slice(end + 1)].join('\n'); }, [/the upload's steps, exactly actions\/download-artifact, github\/codeql-action\/upload-sarif, actions\/download-artifact/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn/, /the scan was narrowed: no upload sends \["python"\]/]);
 plant('the upload of python on a push alone', (t) => t.replace(`      - name: Upload the results of python under its category\n        if: ${NAMED('python')}\n`, '      - name: Upload the results of python under its category\n        if: github.event_name == \'push\'\n'), [/the fetch and the upload of python's results running when the caller names python/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn, .*: it sends \[\]/]);
 plant('the upload of python when the caller names actions', (t) => t.replace(`      - name: Upload the results of python under its category\n        if: ${NAMED('python')}\n`, `      - name: Upload the results of python under its category\n        if: ${NAMED('actions')}\n`), /the upload sending, for a caller naming \["actions"\], exactly \["\/language:actions"\] in turn, .*: it sends \["\/language:actions","\/language:python"\]/);
 plant('the fetch of actions with no if:', (t) => t.replace(`      - name: Fetch the results of actions\n        if: ${NAMED('actions')}\n`, '      - name: Fetch the results of actions\n'), /step actions\/download-artifact of the upload holding exactly name, if, uses, with/);
-plant('another artifact fetched', (t) => t.replace(`          name: codeql-sarif-python\n          path: ${SENT('python')}\n`, `          name: codeql-sarif-actions\n          path: ${SENT('python')}\n`), /the artifact codeql-sarif-python of this run fetched by name and path alone/);
-plant('an older run\'s artifact fetched', intoWith('actions/download-artifact', ['          github-token: ${{ github.token }}', '          run-id: 1']), /fetched by name and path alone/);
+plant('another artifact fetched', (t) => t.replace(`          name: codeql-sarif-python\n          path: ${SENT('python')}\n`, `          name: codeql-sarif-actions\n          path: ${SENT('python')}\n`), /the artifact codeql-sarif-python of this run, or of the run find named, fetched by name/);
+plant('an older run\'s artifact fetched', inJob('upload', `          run-id: ${FROM_FIND['run-id']}`, '          run-id: 1'), /the artifact codeql-sarif-actions of this run, or of the run find named, fetched by name/);
+plant('this run\'s artifact fetched with a token always', inJob('upload', `          github-token: ${FROM_FIND['github-token']}`, '          github-token: ${{ github.token }}'), /the artifact codeql-sarif-actions of this run, or of the run find named, fetched by name/);
 plant('another category on upload-sarif', (t) => t.replace(`          sarif_file: ${SENT('python')}\n          category: /language:python\n`, `          sarif_file: ${SENT('python')}\n          category: /scan:python\n`), [/upload-sarif sending python's fetched results .* under the category \/language:python/, /the upload sending, for a caller naming \["python"\], exactly \["\/language:python"\] in turn/]);
 plant('python uploaded under the category of actions', (t) => t.replace(`          sarif_file: ${SENT('python')}\n          category: /language:python\n`, `          sarif_file: ${SENT('python')}\n          category: /language:actions\n`), /the upload sending, for a caller naming \["actions","python"\], exactly \["\/language:actions","\/language:python"\] in turn, .*: it sends \["\/language:actions","\/language:actions"\]/);
 plant('python\'s upload without its matrix', (t) => t.replace(`          category: /language:python\n          matrix: '${MATRIX_FOR('python')}'\n`, '          category: /language:python\n'), [/upload-sarif sending python's fetched results .* and the matrix \{"language":"python"\}, and nothing else/, /the upload of python's results under the matrix \{"language":"python"\}.*: its matrix reads undefined/]);
 plant('python\'s upload under the matrix of actions', (t) => t.replace(`          matrix: '${MATRIX_FOR('python')}'\n`, `          matrix: '${MATRIX_FOR('actions')}'\n`), /the upload of python's results under the matrix \{"language":"python"\}.*: its matrix reads \{"language":"actions"\}/);
 plant('python\'s upload under a matrix of two keys', (t) => t.replace(`          matrix: '${MATRIX_FOR('python')}'\n`, `          matrix: '{"language":"python","os":"linux"}'\n`), /the upload of python's results under the matrix \{"language":"python"\}/);
 plant('upload-sarif sending another file', (t) => t.replace(`          sarif_file: ${SENT('actions')}\n`, '          sarif_file: results.sarif\n'), /upload-sarif sending actions's fetched results/);
-plant('every language fetched into one folder', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u && /^ {10}(path|sarif_file): /.test(l) ? l.replace(/codeql-sarif-(actions|javascript-typescript|python)$/, 'codeql-sarif') : l)).join('\n'); }, [/fetched by name and path alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-python, a folder of its own/, /the upload sending, for a caller naming \["actions","python"\], .*each language's results fetched into a folder of its own/]);
+plant('every language fetched into one folder', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u && /^ {10}(path|sarif_file): /.test(l) ? l.replace(/codeql-sarif-(actions|javascript-typescript|python)$/, 'codeql-sarif') : l)).join('\n'); }, [/fetched by name, path, .* alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-python, a folder of its own/, /the upload sending, for a caller naming \["actions","python"\], .*each language's results fetched into a folder of its own/]);
 // Pins.
 plant('an action by tag', (t) => t.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7'), /a commit as the ref of actions\/checkout/);
 plant('an older CodeQL pin on one action', (t) => t.replace(`${CODEQL}init@${PIN}`, `${CODEQL}init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370`), /one pin, 915412f/);
@@ -917,7 +1002,7 @@ const WORKSPACE = '${{ github.workspace }}/codeql-sarif';
 plant('the results kept in the workspace (analyze and upload-artifact as a pair)', (t) => t.replace(`          post-processed-sarif-path: ${SARIF}\n`, `          post-processed-sarif-path: ${WORKSPACE}\n`).replace(`          name: ${ARTIFACT}\n          path: ${SARIF}\n`, `          name: ${ARTIFACT}\n          path: ${WORKSPACE}\n`), [/the analyze step with the category .*its two outputs, \$\{\{ runner\.temp \}\}\/codeql-results and \$\{\{ runner\.temp \}\}\/codeql-sarif/, /the results kept as the artifact .*takes .*github\.workspace/]);
 plant('the output in the workspace', (t) => t.replace(`          output: ${RESULTS}\n`, '          output: ${{ github.workspace }}/codeql-results\n'), /the analyze step with the category .*its two outputs/);
 plant('the artifact kept from the workspace', ((t) => { const all = t.split('\n'); const at = all.findIndex((l) => l.trim().startsWith('uses: actions/upload-artifact@')); const k = all.findIndex((l, n) => n > at && l === `          path: ${SARIF}`); if (k < 0) return t; all[k] = `          path: ${WORKSPACE}`; return all.join('\n'); }), /the results kept as the artifact/);
-plant('the results fetched into and sent from the workspace (download and upload-sarif as a pair)', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u ? l.replace('${{ runner.temp }}/codeql-sarif-', '${{ github.workspace }}/codeql-sarif-') : l)).join('\n'); }, [/fetched by name and path alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-actions/, /upload-sarif sending actions's fetched results .*takes .*github\.workspace/]);
+plant('the results fetched into and sent from the workspace (download and upload-sarif as a pair)', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u ? l.replace('${{ runner.temp }}/codeql-sarif-', '${{ github.workspace }}/codeql-sarif-') : l)).join('\n'); }, [/fetched by name, path, .* alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-actions/, /upload-sarif sending actions's fetched results .*takes .*github\.workspace/]);
 // The third review: the guard written as a folded block, every body line at one
 // indent, which GitHub joins into one line so exit 1 is echoed, and the header alone changed.
 const foldGuard = (t) => {
@@ -943,12 +1028,22 @@ plant('the decision script run with another token', inJob('complete', '         
 plant('the decision script dropped', (t) => t.slice(0, t.lastIndexOf('\n      - name: Refuse a serious alert the base does not have')) + '\n', [/the final job's four steps/, /the final job's fourth step/]);
 plant('the source step passing on an empty commit', inJob('complete', '          if [ -z "$SOURCE_SHA" ]; then', '          if false; then'), [/the source step's script exactly/, /the source step refusing an empty job\.workflow_repository or job\.workflow_sha in the shared scan \S+: run under bash, it passes on \[\["example-org\/\.github",""\]\]/]);
 plant('the decision checkout by tag', inJob('complete', '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1', '        uses: actions/checkout@v7'), /a commit as the ref of actions\/checkout in the shared scan \S+: it is used at actions\/checkout@v7/);
-plant('the final job not waiting on the upload', inJob('complete', '    needs: [analyze, upload]', '    needs: [analyze]'), /the final job needing both the analysis and the upload/);
+plant('the final job not waiting on the upload', inJob('complete', '    needs: [find, analyze, upload]', '    needs: [find, analyze]'), /the final job needing find, the analysis and the upload/);
 plant('the final job named by its languages', inJob('complete', '    name: CodeQL complete', '    name: CodeQL complete (${{ inputs.languages }})'), /CodeQL complete as the final job's name/);
 plant('the final job on another machine', inJob('complete', '    runs-on: ubuntu-latest', '    runs-on: ubuntu-24.04'), /ubuntu-latest, written as a literal label, as the final job's machine/);
 plant('continue-on-error on the final job', inJob('complete', '    timeout-minutes: 5', '    timeout-minutes: 5\n    continue-on-error: true'), /the final job complete holding exactly/);
 plant('the final job reading another result', inJob('complete', '          UPLOAD: ${{ needs.upload.result }}', '          UPLOAD: success'), /the final job's first step/);
-plant('the final job passing on a skipped upload', inJob('complete', '          if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then', '          if [ "$ANALYZE" = success ] && { [ "$UPLOAD" = success ] || [ "$UPLOAD" = skipped ]; }; then'), [/the final job's script exactly as this test holds it/, /a final job passing only when the analysis and the upload both succeeded in the shared scan \S+: run under bash, it passes on \[\["success","success"\],\["success","skipped"\]\]/]);
+plant('the final job passing on a skipped upload', inJob('complete', '          if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then', '          if [ "$ANALYZE" = success ] && { [ "$UPLOAD" = success ] || [ "$UPLOAD" = skipped ]; }; then'), [/the final job's script exactly as this test holds it/, /a final job passing only when the analysis and the upload both succeeded, .* in the shared scan \S+: run under bash, it passes on \[\["success","success",""\],\["success","success","7690"\],\["success","skipped",""\],\["success","skipped","7690"\],\["skipped","success","7690"\]\]/]);
+plant('the final job passing on a skipped analysis with no run named', inJob('complete', '          if [ "$ANALYZE" = skipped ] && [ -n "$REUSED" ] && [ "$UPLOAD" = success ]; then', '          if [ "$ANALYZE" = skipped ] && [ "$UPLOAD" = success ]; then'), [/the final job's script exactly as this test holds it/, /it passes on \[\["success","success",""\],\["success","success","7690"\],\["skipped","success",""\],\["skipped","success","7690"\]\]/]);
+plant('the final job reading no run from find', inJob('complete', '          REUSED: ${{ needs.find.outputs.run }}', '          REUSED: reused'), /the final job's first step, named .*passing the two results and find's run through env alone/);
+// The finder.
+plant('find on every event', inJob('find', `    if: ${FIND_IF}`, '    if: ${{ always() }}'), /the find job running on a push to the default branch alone/);
+plant('a write on the find job', inJob('find', '      contents: read', '      contents: write'), [/actions: read and contents: read as the find job's token, and nothing else/, /the upload job as the only job holding a write in the shared scan \S+: job find grants/]);
+plant('find on the scan machines', inJob('find', '    runs-on: ubuntu-latest', `    runs-on: ${SCAN}`), /ubuntu-latest, written as a literal label, as the find job's machine/);
+plant('the reuse script fetched from the change', inJob('find', '          ref: ${{ steps.source.outputs.sha }}', '          ref: ${{ github.sha }}'), /the reuse script fetched from this workflow's own commit/);
+plant('the reuse script run from the change\'s checkout', inJob('find', `        run: ${REUSE_RUN}`, '        run: node codeql/reuse.mjs'), /the find job's third step, Name the queued run to reuse/);
+plant('find\'s source step passing on an empty commit', inJob('find', '          if [ -z "$SOURCE_SHA" ]; then', '          if false; then'), [/the find job's first step/, /the find job's source step refusing an empty job\.workflow_repository or job\.workflow_sha in the shared scan \S+: run under bash, it passes on \[\["example-org\/\.github",""\]\]/]);
+plant('find\'s output naming a run by hand', inJob('find', '      run: ${{ steps.reuse.outputs.run }}', "      run: '7690'"), /the find job's one output/);
 plant('${{ }} in the final job\'s script', inJob('complete', '          if [ "$ANALYZE" = success ] && [ "$UPLOAD" = success ]; then', '          if [ "${{ needs.analyze.result }}" = success ] && [ "$UPLOAD" = success ]; then'), /the final job's script free of \$\{\{ \}\}/);
 plant('the final job\'s header as |-', inJob('complete', '        run: |', '        run: |-'), /the final job's script written as a literal block \(run: \|\) in the shared scan \S+: its run: line reads run: \|-/);
 // The fourth note: a double-quoted value never closed is refused by name.

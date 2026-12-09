@@ -7,6 +7,8 @@
 
 [![Decide tests](https://github.com/dazzer-io/.github/actions/workflows/decide-tests.yml/badge.svg)](https://github.com/dazzer-io/.github/actions/workflows/decide-tests.yml)
 
+Your AI remembers you. Dazzer is how it knows what everyone else on your team decided.
+
 This repository is the public home of three things for Dazzer's GitHub organisation:
 
 - **The organisation profile.** `profile/README.md` is the page shown at

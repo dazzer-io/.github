@@ -93,9 +93,20 @@ jobs:
   queue. An empty queue setting falls through to today's machine, as above.
 - **Every language or none.** The results are uploaded only when every language's analysis
   succeeded, so a partial scan never passes.
+- **Each merged commit is analysed once.** The merge queue moves the default branch to exactly the
+  commit its own run analysed, so on a push to the default branch a read-only job first runs
+  `codeql/reuse.mjs`, fetched from this repository at the workflow's own commit. It names the
+  queued run to reuse only when that run is of the caller's own CodeQL workflow, its event
+  `merge_group`, its commit the pushed one, its conclusion success, it called this scan at the
+  same commit as this run does, and every named language's results (`codeql-sarif-<language>`,
+  kept 7 days) are there. Then the analysis is skipped and the upload sends that run's results
+  under the pushed branch and commit, with the same category and matrix, so the stored analysis
+  carries on. Anything else, an answer it cannot read included, names no run, and the full
+  analysis runs. Pull request and merge-queue runs never reuse.
 - **Require one check: `CodeQL complete`.** GitHub shows it as `codeql / CodeQL complete` for a
   calling job with the id `codeql` and no `name:`. It fails unless every analysis and the upload
-  succeeded, whatever languages are named.
+  succeeded, or the analysis was skipped for a queued run the finder named and its upload
+  succeeded, whatever languages are named; any other skip fails.
 - **`CodeQL complete` also refuses a new serious finding,** on a pull request and on a merge-queue
   copy alike, where GitHub's own `CodeQL` result check is never posted. After the upload it runs
   `codeql/decide.mjs`, fetched from this repository at the workflow's own commit, which reads the
@@ -114,7 +125,8 @@ jobs:
 
 The header of `.github/workflows/codeql.yml` explains each choice in full, and
 `test/codeql-shared.test.mjs` pins what the scan scans and what each of its jobs holds, and runs
-`codeql/decide.mjs` against a stand-in code-scanning API.
+`codeql/decide.mjs` against a stand-in code-scanning API; `test/codeql-reuse.test.mjs` runs
+`codeql/reuse.mjs` against planted runs.
 
 ## Running the tests
 

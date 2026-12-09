@@ -173,6 +173,8 @@ const RAW = 'https://raw.githubusercontent.com/dazzer-io/.github/main/';
 const BRAND_SVG = ['brand/logo-light.svg', 'brand/logo-dark.svg', 'brand/mark.svg', 'brand/team-memory-light.svg', 'brand/team-memory-dark.svg'];
 const LINE = "Your team's decisions, in the AI tools you already use.";
 const SENTENCE = "Your team settles something in one AI chat, and the next chat never hears about it. Dazzer keeps what you decide, with who said it and when, and your AI checks it before it answers, in Claude, Codex, Cursor or GitHub Copilot.";
+// How Dazzer differs from the memory a stranger's AI already keeps of them.
+const COMPARISON = 'Your AI remembers you. Dazzer is how it knows what everyone else on your team decided.';
 const CAPTION = "Maya decided it in Claude on Monday. On Thursday, Sam's AI in Cursor already knew.";
 // The plugin does not run in the ChatGPT app, so the front page never shows it there.
 const NOT_SHOWN = 'ChatGPT';
@@ -214,7 +216,9 @@ test('the front page holds the brand files, a profile that opens with the logo, 
     if (profile.includes(OLD_LINE)) misses.push(`Could not find profile/README.md free of the retired line ${OLD_LINE}`);
     if (profile.includes(NOT_SHOWN)) misses.push(`Could not find profile/README.md free of ${NOT_SHOWN}`);
     const lines = profile.trimEnd().split('\n').length;
-    if (lines > 22) misses.push(`Could not find profile/README.md at most 22 lines long: it has ${lines}`);
+    if (lines > 24) misses.push(`Could not find profile/README.md at most 24 lines long: it has ${lines}`);
+    const comparisons = profile.split(COMPARISON).length - 1;
+    if (comparisons !== 1) misses.push(`Could not find profile/README.md saying ${COMPARISON} once, word for word: it says it ${comparisons} times`);
     const first = profile.indexOf('<picture>');
     // A centred picture needs one wrapper around it; nothing else may come before the logo.
     if (first < 0 || !/^(?:<(?:div|p) align="center">)?$/.test(profile.slice(0, first).trim())) misses.push('Could not find profile/README.md opening with a <picture>');

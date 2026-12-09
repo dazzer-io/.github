@@ -237,6 +237,14 @@ test('the front page holds the brand files, a profile that opens with the logo, 
       if (!f || !existsSync(at(f))) misses.push(`Could not find ${f || 'a file name after ' + RAW}, which profile/README.md shows`);
     }
   }
+  // The shared repository's README carries the comparison too, as its own paragraph directly
+  // before the one that says what this repository holds.
+  const home = (text('README.md') ?? '').split('\n');
+  const said = home.filter((l) => l.includes(COMPARISON)).length;
+  const row = home.findIndex((l) => l === COMPARISON);
+  let next = row + 1;
+  while (row >= 0 && next < home.length && !home[next].trim()) next += 1;
+  if (said !== 1 || row < 1 || home[row - 1].trim() || next === row + 1 || !home[next]?.startsWith('This repository is the public home')) misses.push(`Could not find README.md saying ${COMPARISON} once, word for word, as its own paragraph directly before the paragraph that begins "This repository is the public home": it says it on ${said} rows`);
   for (const [f, mailbox] of [['SECURITY.md', 'security@dazzer.io'], ['CONTRIBUTING.md', 'support@dazzer.io'], ['.github/ISSUE_TEMPLATE/config.yml', 'support@dazzer.io']]) {
     const t = text(f);
     if (t !== null && !t.includes(mailbox)) misses.push(`Could not find ${f} naming ${mailbox}`);

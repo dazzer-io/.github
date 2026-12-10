@@ -114,12 +114,14 @@ jobs:
   `codeql/decide.mjs`, fetched from this repository at the workflow's own commit, which reads the
   open CodeQL alerts of the ref it judged (the pull request's merge ref, the queue's
   `gh-readonly-queue` ref, or the pushed branch) and of its base (the pull request's base branch,
-  the queue's base, or the default branch). It fails, naming each alert's number, rule, file and
+  the queue's base, or the default branch; a base branch no scan was stored for, as under a
+  pull request stacked on another branch, is replaced by the default branch, and a notice says
+  so). It fails, naming each alert's number, rule, file and
   line, on every alert of security severity high or critical, or of severity error, that is open on
   the judged ref and not on the base; an alert already open on the base, a warning and a medium or
   low finding pass. It fails closed, saying why, when the alerts cannot be read (an error answer,
-  a body that is not a JSON list, a broken next link) or when no analysis is stored for either
-  ref. It holds `contents: read` and `security-events: read`, within the caller's grant, and reads
+  a body that is not a JSON list, a broken next link) or when no analysis is stored for the judged
+  ref, or for the base and the default branch both. It holds `contents: read` and `security-events: read`, within the caller's grant, and reads
   with the run's own token, never a person's. A finding is cleared by fixing it or by dismissing
   the alert on code scanning with a reason.
 - **A caller that merges through a merge queue adds `merge_group`** to its triggers; without it

@@ -152,10 +152,13 @@
 #     job fetches codeql/ alone from this workflow's own commit (job.workflow_sha, refused when
 #     empty) and runs codeql/decide.mjs, which reads the open CodeQL alerts of the judged ref (the
 #     pull request's merge ref, the queue's gh-readonly-queue ref, or the pushed branch) and of
-#     its base (the pull request's base branch, the queue's base, or the default branch), and fails,
+#     its base (the pull request's base branch, the queue's base, or the default branch; a base
+#     branch with no stored analysis, as under a stacked pull request, gives way to the default
+#     branch, said in a notice), and fails,
 #     naming each, on an alert of security severity high or critical, or of severity error, open
 #     on the judged ref and not on the base. It fails closed, saying why, on an answer it cannot
-#     read, a broken next link, or no analysis stored for either ref. It holds contents: read and
+#     read, a broken next link, or no analysis stored for the judged ref, or for the base and the
+#     default branch both. It holds contents: read and
 #     security-events: read, both within the caller's grant, signed with the run's own token
 #     (github.token), never a person's.
 #

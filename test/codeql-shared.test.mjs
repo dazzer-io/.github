@@ -1266,6 +1266,39 @@ test('decide: a merge-queue copy is read at its gh-readonly-queue ref against th
   assert.deepEqual(refs, [MAIN, QUEUE_REF].sort(), `the queue copy's alerts are read at its own ref and main's: ${JSON.stringify(green.seen)}`);
 });
 
+// A pull request stacked on another branch: its base is a branch no scan ran on, so code scanning
+// stores no analysis for it. The check then judges the pull request against the default branch.
+const STACKED_BASE = 'refs/heads/feature-x';
+const STACKED_EVENT = { pull_request: { number: 41, base: { ref: 'feature-x' } }, repository: { default_branch: 'main' } };
+const alertRefs = (r) => r.seen.filter((s) => s.path.endsWith('/alerts')).map((s) => s.query.ref).sort();
+
+test('decide: a pull request on a base with no stored analysis is judged against the default branch', async () => {
+  const r = await decideAgainst({ event: STACKED_EVENT, alerts: { [PR_REF]: [alert(1), HIGH], [MAIN]: [HIGH] } });
+  assert.equal(r.status, 0, `a pull request stacked on an unscanned branch failed because no analysis was stored for its base; the check exited ${r.status} and said ${r.out}`);
+  assert.match(r.out, new RegExp(`::notice title=CodeQL complete::no CodeQL analysis is stored for the base ${lit(STACKED_BASE)}, so .*${lit(MAIN)}`), `the check names the base it could not read and the default branch it read instead: ${r.out}`);
+  assert.deepEqual(alertRefs(r), [MAIN, PR_REF].sort(), `the alerts of the merge ref and of the default branch, never of the unscanned base: ${JSON.stringify(r.seen)}`);
+});
+
+test('decide: a new serious finding on a stacked pull request still turns the check red against the default branch', async () => {
+  const r = await decideAgainst({ event: STACKED_EVENT, alerts: { [PR_REF]: [HIGH], [MAIN]: [] } });
+  refused(r, 'the new serious finding #7 on a stacked pull request, not open on main,');
+  assert.match(r.out, new RegExp(`new serious finding #7 .*open on ${lit(PR_REF)} and not on ${lit(MAIN)}`), `the finding is named against main: ${r.out}`);
+});
+
+test('decide: a stacked pull request whose base and default branch both have no analysis fails closed', async () => {
+  const r = await decideAgainst({ event: STACKED_EVENT, analyses: { [PR_REF]: ANALYSED[PR_REF] }, alerts: { [PR_REF]: [alert(1)] } });
+  refused(r, 'a stacked pull request with no analysis on its base or on main, read as unknown,');
+  assert.match(r.out, new RegExp(`no CodeQL analysis is stored for the base ${lit(STACKED_BASE)} nor for the default branch ${lit(MAIN)}`), `the check names both refs it could not read: ${r.out}`);
+  assert.match(r.out, /the findings are unknown, so this check fails/, `the check says the findings are unknown: ${r.out}`);
+});
+
+test('decide: a stacked pull request whose base has its own analysis is judged against that base', async () => {
+  const analyses = { ...ANALYSED, [STACKED_BASE]: [{ id: 4, ref: STACKED_BASE }] };
+  const r = await decideAgainst({ event: STACKED_EVENT, analyses, alerts: { [PR_REF]: [HIGH], [STACKED_BASE]: [HIGH], [MAIN]: [] } });
+  passed(r, 'a high alert already open on the scanned base branch');
+  assert.deepEqual(alertRefs(r), [PR_REF, STACKED_BASE].sort(), `the alerts of the merge ref and of its own base: ${JSON.stringify(r.seen)}`);
+});
+
 // Unreadable: each fails closed, saying why, whatever the alerts would have said.
 const firstPage = (q) => !q.get('page');
 const unreadable = [

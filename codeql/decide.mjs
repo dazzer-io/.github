@@ -23,7 +23,10 @@
 // repeats a page, and a ref with no CodeQL analysis stored (GET .../code-scanning/analyses; for
 // the judged ref, none of the judged commit, GITHUB_SHA) each fail the check, saying which and
 // why: the upload waits for code scanning to process its results, so by now a missing analysis
-// is unknown, never clean.
+// is unknown, never clean. One exception: a pull request's or queue's base branch that holds no
+// analysis at all (no scan ever ran on it, as under a pull request stacked on another branch) is
+// replaced by the default branch the event names, said in a notice, and the change is judged
+// against that; with no analysis there either, the check fails as above.
 //
 // It reads the run's own token (GITHUB_TOKEN, the workflow's github.token, never a person's) and
 // the run's context (GITHUB_REPOSITORY, GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REF,
@@ -57,7 +60,14 @@ export function newSerious(judged, base) {
   return judged.filter((a) => isSerious(a) && !onBase.has(a?.number));
 }
 
-// The judged ref and its base, from the event the caller was started by.
+// The default branch the event names, as a ref, or null when it names none.
+const defaultOf = (event) => {
+  const branch = event?.repository?.default_branch;
+  return typeof branch === 'string' && branch ? `refs/heads/${branch}` : null;
+};
+
+// The judged ref and its base, from the event the caller was started by; for a pull request or a
+// merge-queue copy also the default branch, read in place of a base that holds no analysis.
 export function refsOf({ eventName, event, ref }) {
   if (eventName === 'pull_request') {
     const number = event?.pull_request?.number;
@@ -65,7 +75,7 @@ export function refsOf({ eventName, event, ref }) {
     if (!Number.isInteger(number) || typeof base !== 'string' || !base) {
       throw new Unknown('the pull_request event names no pull request number or base branch, so the refs to read are unknown');
     }
-    return { judged: `refs/pull/${number}/merge`, base: base.startsWith('refs/') ? base : `refs/heads/${base}` };
+    return { judged: `refs/pull/${number}/merge`, base: base.startsWith('refs/') ? base : `refs/heads/${base}`, fallback: defaultOf(event) };
   }
   if (eventName === 'merge_group') {
     const head = event?.merge_group?.head_ref;
@@ -73,7 +83,7 @@ export function refsOf({ eventName, event, ref }) {
     if (typeof head !== 'string' || !head || typeof base !== 'string' || !base) {
       throw new Unknown('the merge_group event names no head_ref or base_ref, so the refs to read are unknown');
     }
-    return { judged: head, base };
+    return { judged: head, base, fallback: defaultOf(event) };
   }
   const branch = event?.repository?.default_branch;
   if (typeof ref !== 'string' || !ref || typeof branch !== 'string' || !branch) {
@@ -177,7 +187,8 @@ export async function run({ env = process.env, fetchImpl = globalThis.fetch, say
     try { event = readEvent(env.GITHUB_EVENT_PATH); } catch (e) {
       throw new Unknown(`could not read the event at GITHUB_EVENT_PATH (${e?.message ?? e}), so the refs to read are unknown`);
     }
-    const { judged, base } = refsOf({ eventName: env.GITHUB_EVENT_NAME, event, ref: env.GITHUB_REF });
+    const refs = refsOf({ eventName: env.GITHUB_EVENT_NAME, event, ref: env.GITHUB_REF });
+    const { judged } = refs;
     const sha = env.GITHUB_SHA;
     if (!sha) throw new Unknown('GITHUB_SHA is empty, so the commit judged is unknown');
     const gh = client({ api: env.GITHUB_API_URL || 'https://api.github.com', token, fetchImpl });
@@ -187,9 +198,18 @@ export async function run({ env = process.env, fetchImpl = globalThis.fetch, say
     // empty list of alerts says nothing.
     const ofJudged = await gh.one(`${scanning}/analyses`, { tool_name: 'CodeQL', ref: judged, sha, per_page: '1' }, `the CodeQL analyses of ${judged} at ${sha}`);
     if (!ofJudged.length) throw new Unknown(`no CodeQL analysis of ${sha} is stored for ${judged}, so its alerts are unknown, never clean`);
+    // A base no scan ran on (the branch under a stacked pull request) gives way to the default
+    // branch: what is open there is not this change's, and what is new against it still fails.
+    let base = refs.base;
     if (base !== judged) {
-      const ofBase = await gh.one(`${scanning}/analyses`, { tool_name: 'CodeQL', ref: base, per_page: '1' }, `the CodeQL analyses of ${base}`);
-      if (!ofBase.length) throw new Unknown(`no CodeQL analysis is stored for the base ${base}, so which alerts are already open there is unknown`);
+      const analysed = async (ref) => (await gh.one(`${scanning}/analyses`, { tool_name: 'CodeQL', ref, per_page: '1' }, `the CodeQL analyses of ${ref}`)).length > 0;
+      if (!(await analysed(base))) {
+        const fallback = refs.fallback;
+        if (!fallback || fallback === base || fallback === judged) throw new Unknown(`no CodeQL analysis is stored for the base ${base}, so which alerts are already open there is unknown`);
+        if (!(await analysed(fallback))) throw new Unknown(`no CodeQL analysis is stored for the base ${base} nor for the default branch ${fallback}, so which alerts are already open there is unknown`);
+        say(`::notice title=${TITLE}::${escapeData(`no CodeQL analysis is stored for the base ${base}, so this change is judged against the default branch ${fallback}: a serious alert open there is not this change's`)}`);
+        base = fallback;
+      }
     }
 
     const alerts = (ref) => gh.all(`${scanning}/alerts`, { tool_name: 'CodeQL', state: 'open', per_page: String(PER_PAGE), ref }, `the open code-scanning alerts of ${ref}`);

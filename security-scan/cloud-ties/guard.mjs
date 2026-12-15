@@ -445,7 +445,7 @@ export function copyItem(copy, words) {
   return Buffer.compare(Buffer.from(copy), Buffer.from(words)) === 0 ? [] : [{ file: COPY_FILE, message: `${COPY_FILE} is not the copy of the scan's cloud words` }];
 }
 
-// ---------- the standing no-drift reading (D271) ----------
+// ---------- the standing no-drift reading ----------
 
 const key = ({ path, line, part }) => `${path}\0${line}\0${part}`;
 

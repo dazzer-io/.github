@@ -5,7 +5,7 @@
 //
 //   read.mjs probe [--dazzer <folder>]
 //       the engine's behaviours the guard leans on, each in a built repository; the planted
-//       disagreement of the standing no-drift reading (D271); the deadline; and the standing
+//       disagreement of the standing no-drift reading; the deadline; and the standing
 //       comparison on dazzer's real tree at its pinned commit, timed, with a stand-in counter
 //   read.mjs plant --at <ref> --repo <folder>...
 //       a planted tie refused on each repository's real tree, and a control head passed
@@ -248,7 +248,7 @@ function probe(argv) {
   expect('a run with --engine-seconds 1 does not finish and exits 0 unarmed', { ...late, items: late.items.map((item) => item.split(':')[0]) }, ['the scan did not finish']);
   containerGone('--engine-seconds 1', `cloud-ties-semgrep-${late.run}`);
 
-  // The planted disagreement (D271): each counter in a repository whose base policy declares it.
+  // The planted disagreement: each counter in a repository whose base policy declares it.
   const drift = (variant, extra = []) => {
     const at = newRepo(`drift-${variant}`);
     writeFiles(at, { 'a.mjs': 'export const a = "gcloud";\nexport const b = "amazonaws.com";\n', 'b.txt': 'firebase\n', ...counterFiles(variant) });

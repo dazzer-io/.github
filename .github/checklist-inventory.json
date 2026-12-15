@@ -11,6 +11,7 @@
     {"glob": "security-scan/cloud-ties/*.mjs", "report": "lcov", "runner": "node --test"}
   ],
   "outside": [
-    {"glob": "scripts/actionlint.mjs", "reason": "the lint step of decide-tests runs it on every pull request; it downloads actionlint, so no test runs it"}
+    {"glob": "scripts/actionlint.mjs", "reason": "the lint step of decide-tests runs it on every pull request; it downloads actionlint, so no test runs it"},
+    {"glob": "security-scan/cloud-ties/read.mjs", "reason": "the cloud-tie guard's proof runs it (read.mjs probe and plant), and a maker runs it by hand (read.mjs compare); every reading drives the pinned Semgrep image and a node container through Docker over built repositories and real clones, which the CI test runners do not have, and it starts its reading when loaded, so no test imports it; guard.mjs, the code it drives, is covered by test/security-scan-cloud-ties.test.mjs"}
   ]
 }

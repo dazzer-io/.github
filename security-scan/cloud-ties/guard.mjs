@@ -666,12 +666,13 @@ export async function scan(argv, env = process.env, started = Date.now()) {
 
     const { table, isItem } = judgeOf(words, policy);
     writeFileSync(join(rulesDir, 'rules.yml'), JSON.stringify(semgrepConfig(table)));
-    // The engine reads only what the change adds, modifies, renames or copies; with nothing to
-    // read it is not started.
-    const targets = toRead({ changed, binaries });
+    // With nothing the change adds, modifies, renames or copies to read, the engine is not started.
+    // Otherwise it walks the checkout and is named no files: the pinned engine reads a named file
+    // whatever --max-target-bytes says (read 15 Dec), so a skip the engine makes would never reach
+    // the coverage check below.
     let output = { findings: [], scanned: new Set(), errors: [] };
-    if (targets.length) {
-      const engine = await runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}`, target, rulesDir, baseline: mergeBase, maxTargetBytes, targets }), deadline);
+    if (toRead({ changed, binaries }).length) {
+      const engine = await runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}`, target, rulesDir, baseline: mergeBase, maxTargetBytes }), deadline);
       if (engine.timedOut) throw new DidNotFinish(`the engine was stopped at ${seconds} seconds`);
       if (engine.code !== 0 && engine.code !== 1) throw new Error(`the engine exited ${engine.code}: ${engine.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`);
       output = readSemgrepOutput(engine.stdout, table);

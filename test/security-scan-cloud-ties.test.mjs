@@ -14,7 +14,7 @@ import { parseDocument } from 'yaml';
 import {
   SEMGREP_IMAGE, MOUNT, WORDS_PATH, POLICY_FILE, COPY_FILE,
   checkWords, readWords, readPolicy, rulesOf, patternOf, jsRegExpOf, judgeOf, judge, engineLines,
-  readSemgrepOutput, changesOf, notRead, copyItem, driftItems, cloudTiesMode, semgrepArgs, counterArgs, readInputs,
+  readSemgrepOutput, changesOf, notRead, copyItem, driftItems, cloudTiesMode, semgrepArgs, includeOf, counterArgs, readInputs,
 } from '../security-scan/cloud-ties/guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -335,6 +335,15 @@ test("guard.mjs's image is the Semgrep job's, with the job's git settings beside
   assert.deepEqual(args.slice(0, 4), ['run', '--rm', '--name', 'cloud-ties-semgrep-1']);
   for (const flag of ['--max-target-bytes', '--disable-nosem', '--no-git-ignore', '--json']) assert.ok(args.includes(flag), flag);
   assert.equal(args[args.indexOf('--baseline-commit') + 1], 'b'.repeat(40));
+});
+
+test('the change scan narrows the engine\'s walk to the changed files, never naming them', () => {
+  assert.deepEqual(['src/a.mjs', 'a b.txt', 'q?.txt', 'st*r.txt', '[x].txt', 'end ', 'back\\slash.txt'].map(includeOf),
+    ['/src/a.mjs', '/a\\ b.txt', '/q\\?.txt', '/st\\*r.txt', '/\\[x\\].txt', '/end\\ ', '/back?slash.txt'],
+    `${NOT_PROVEN}: a changed path's --include pattern is not anchored and escaped`);
+  const args = semgrepArgs({ name: 'n', target: '/t', rulesDir: '/r', baseline: 'b'.repeat(40), includes: ['/a.mjs', '/b.mjs'] });
+  assert.deepEqual(args.slice(-4), ['--include', '/a.mjs', '--include', '/b.mjs'], `${NOT_PROVEN}: the change scan's --include patterns are not passed`);
+  assert.ok(!args.includes('--'), `${NOT_PROVEN}: the change scan names its files, so the engine reads them whatever their size`);
 });
 
 test("the counter's container: no network, no environment, the checkout read-only and nothing else", () => {

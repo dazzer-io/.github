@@ -496,10 +496,17 @@ export function engineLines(findings, table, tracked) {
 
 // ---------- the containers ----------
 
+// One file as an --include pattern: anchored at the checkout's root, every glob character and space
+// escaped, so it matches that path and no other. The engine's patterns take no escaped backslash
+// (read 15 Dec), so a backslash is any one character: at worst an unchanged file of the same shape
+// is read too, and the baseline drops its ties as not new.
+export const includeOf = (path) => `/${path.replace(/[\\*?[\] ]/g, (c) => (c === '\\' ? '?' : `\\${c}`))}`;
+
 // The Semgrep job's own docker run settings (security-scan.yml), with git's rename following off,
 // so every tie in a moved or copied file is reported and judged here. `targets`, when given, are the
-// files read, so the engine never walks the rest of the checkout or its .git/.
-export function semgrepArgs({ name, target, rulesDir, baseline, maxTargetBytes = 0, targets = [] }) {
+// files read, so the engine never walks the rest of the checkout or its .git/. `includes`, when
+// given, narrow the engine's own walk, which still applies its filters.
+export function semgrepArgs({ name, target, rulesDir, baseline, maxTargetBytes = 0, targets = [], includes = [] }) {
   return [
     'run', '--rm', '--name', name,
     '-v', `${target}:${MOUNT}`, '-v', `${rulesDir}:/rules:ro`, '-w', MOUNT,
@@ -510,6 +517,7 @@ export function semgrepArgs({ name, target, rulesDir, baseline, maxTargetBytes =
     'semgrep', 'scan', '--config', '/rules/rules.yml',
     ...(baseline ? ['--baseline-commit', baseline] : []),
     '--max-target-bytes', String(maxTargetBytes), '--disable-nosem', '--no-git-ignore', '--metrics', 'off', '--json',
+    ...includes.flatMap((pattern) => ['--include', pattern]),
     ...(targets.length ? ['--', ...targets] : []),
   ];
 }
@@ -667,12 +675,17 @@ export async function scan(argv, env = process.env, started = Date.now()) {
     const { table, isItem } = judgeOf(words, policy);
     writeFileSync(join(rulesDir, 'rules.yml'), JSON.stringify(semgrepConfig(table)));
     // With nothing the change adds, modifies, renames or copies to read, the engine is not started.
-    // Otherwise it walks the checkout and is named no files: the pinned engine reads a named file
-    // whatever --max-target-bytes says (read 15 Dec), so a skip the engine makes would never reach
-    // the coverage check below.
+    // Otherwise it walks the checkout, narrowed to those files by anchored --include patterns, and is
+    // named no file: the pinned engine reads a named file whatever --max-target-bytes says (read
+    // 15 Dec), so a skip the engine makes would never reach the coverage check below, while an
+    // unnarrowed walk reads the whole tree on every change. A list that would overflow a command
+    // line walks the whole checkout.
     let output = { findings: [], scanned: new Set(), errors: [] };
-    if (toRead({ changed, binaries }).length) {
-      const engine = await runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}`, target, rulesDir, baseline: mergeBase, maxTargetBytes }), deadline);
+    const reading = toRead({ changed, binaries });
+    if (reading.length) {
+      const includes = reading.map(includeOf);
+      const fits = includes.reduce((sum, pattern) => sum + pattern.length + 11, 0) <= 1_000_000;
+      const engine = await runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}`, target, rulesDir, baseline: mergeBase, maxTargetBytes, includes: fits ? includes : [] }), deadline);
       if (engine.timedOut) throw new DidNotFinish(`the engine was stopped at ${seconds} seconds`);
       if (engine.code !== 0 && engine.code !== 1) throw new Error(`the engine exited ${engine.code}: ${engine.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`);
       output = readSemgrepOutput(engine.stdout, table);

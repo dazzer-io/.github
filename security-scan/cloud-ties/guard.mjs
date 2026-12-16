@@ -653,7 +653,7 @@ function checkoutAsCommitted(must, target, head) {
   try {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, AS_COMMITTED);
-    must(['checkout', '--quiet', '--detach', head]);
+    must(['checkout', '--quiet', '--force', '--detach', head]);
     must(['read-tree', '--empty']);
     must(['reset', '--quiet', '--hard', head]);
   } catch (error) {

@@ -651,9 +651,9 @@ function checkoutAsCommitted(must, target, head) {
   const before = existsSync(file) ? readFileSync(file) : null;
   const restore = () => (before === null ? rmSync(file, { force: true }) : writeFileSync(file, before));
   try {
-    must(['checkout', '--quiet', '--detach', head]);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, AS_COMMITTED);
+    must(['checkout', '--quiet', '--detach', head]);
     must(['read-tree', '--empty']);
     must(['reset', '--quiet', '--hard', head]);
   } catch (error) {

@@ -693,10 +693,12 @@ export async function scan(argv, env = process.env, started = Date.now()) {
   let restoreAttributes = () => {};
   try {
     if (!/^[A-Za-z0-9_.-]+$/.test(run)) throw new Error(`--run "${String(run).slice(0, 40)}" is not a plain name`);
-    const target = option(argv, 'target');
+    const named = option(argv, 'target');
     const base = option(argv, 'base');
     const head = option(argv, 'head');
-    if (!target || !existsSync(target)) throw new Error('--target names no checkout');
+    if (!named || !existsSync(named)) throw new Error('--target names no checkout');
+    // Absolute: docker reads a relative mount source as a volume's name and mounts that empty volume.
+    const target = resolve(named);
     const maxTargetBytes = Number(option(argv, 'max-target-bytes', '0'));
     if (!Number.isInteger(maxTargetBytes)) throw new Error('--max-target-bytes is not a whole number');
     const git = gitIn(target, deadline);

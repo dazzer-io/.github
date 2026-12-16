@@ -300,13 +300,15 @@ export function classify(findings, known, repository) {
 
 // The same split for history findings, each { commit, path, kind, hash? }: one is known when an
 // entry names its commit (or the start of it) and path, of this repository or none, and its kind
-// and hash when the entry names them.
-export function classifyHistory(findings, known, repository) {
+// and hash when the entry names them. The path may be written as the run prints it, each segment a
+// private name touches given as "[hidden]" (hide is the matcher's), so accepting an old finding in
+// a folder named after a private repository never writes that name into known.json.
+export function classifyHistory(findings, known, repository, hide = (p) => p) {
   const entries = known.findings.filter((k) => k.commit !== undefined && (k.repository === undefined || k.repository === repository));
   const fresh = [];
   const old = [];
   for (const f of findings) {
-    const ok = entries.some((k) => f.commit.startsWith(k.commit) && k.path === f.path && (k.kind === undefined || k.kind === f.kind) && (k.hash === undefined || k.hash === f.hash));
+    const ok = entries.some((k) => f.commit.startsWith(k.commit) && (k.path === f.path || (k.path.includes('[hidden]') && k.path === hide(f.path))) && (k.kind === undefined || k.kind === f.kind) && (k.hash === undefined || k.hash === f.hash));
     (ok ? old : fresh).push(f);
   }
   return { fresh, known: old };
@@ -570,7 +572,7 @@ async function run(argv, say, setHide) {
         ];
         if (hits.length) { const commit = commitOf(opt.root, b.blob); found.push(...hits.map((h) => ({ ...h, commit }))); }
       }
-      history = { blobs: blobs.length, unread: blobs.filter((b) => !b.texts).length, ...classifyHistory(found.map((f) => ({ ...f, commit: f.commit ?? '' })), known, opt.repository) };
+      history = { blobs: blobs.length, unread: blobs.filter((b) => !b.texts).length, ...classifyHistory(found.map((f) => ({ ...f, commit: f.commit ?? '' })), known, opt.repository, match.hide) };
     } catch (e) {
       history = { error: e.message === SHALLOW ? SHALLOW : 'git failed', fresh: [], known: [] };
     }

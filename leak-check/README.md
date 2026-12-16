@@ -122,6 +122,11 @@ its commit and path, and its kind and hash when it should accept no other:
 
     { "repository": "<owner>/<name>", "commit": "<7 to 40 hex>", "path": "data/old.json" }
 
+When the path itself holds a private name, write it as the error prints it, with that segment as
+`[hidden]`, so the entry never repeats the name:
+
+    { "repository": "<owner>/<name>", "commit": "<7 to 40 hex>", "path": "plugins/[hidden]/old.json", "kind": "emails" }
+
 ## Using it
 
 The calling job checks the repository out, grants `contents: read` and hands the key as the `key`

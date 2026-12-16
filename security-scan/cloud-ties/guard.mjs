@@ -11,8 +11,9 @@
 // keptWithSignin, each cloud's place, and the calling repository's own guards and homes in its
 // .github/cloud-ties.json, read at the base commit so a change never lets itself in.
 //
-// It works on a throwaway checkout: it checks out the head, removes the change's quieting files,
-// writes an empty .semgrepignore and commits that on top, as the Semgrep job does. It refuses a
+// It works on a throwaway checkout: it checks out the head as the commit holds it, whatever the
+// change's .gitattributes says, removes the change's quieting files, writes an empty .semgrepignore
+// and commits that on top, as the Semgrep job does. It refuses a
 // checkout holding changes nothing has committed, so a local run never loses work.
 //
 // Reporting only until CLOUD_TIES_MODE and SECURITY_SCAN_MODE both read blocking: then it exits 1
@@ -23,9 +24,9 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readMode } from '../decide.mjs';
 
@@ -37,6 +38,10 @@ export const COPY_FILE = '.github/cloud-words.json';
 export const MOUNT = '/src';
 export const ENGINE_SECONDS = 720;
 const QUIETING = new Set(['.semgrepignore', '.gitleaksignore', '.gitleaks.toml', 'osv-scanner.toml']);
+// git reads a file as binary when its first 8000 bytes hold a NUL.
+const BINARY_BYTES = 8000;
+// No conversion between the bytes a commit holds and the bytes a checkout writes.
+const AS_COMMITTED = '* -text -ident -filter !eol !working-tree-encoding\n';
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const RULE_ID = /(?:^|\.)ct-(\d+)$/;
 const GENERIC_SHAPES = ['suffix', 'segment', 'inName', 'nameLike', 'name'];
@@ -337,14 +342,18 @@ export function judgeOf(words, policy) {
 }
 
 // Each new finding the predicates leave standing. `linesOf(path)` reads a file's lines at the head,
-// `baseLinesOf(path)` at the merge base; `moves` maps a renamed or copied file to its old path. A
+// `baseLinesOf(path)` at the merge base; `moves` maps a renamed file to its old path. A
 // finding in a moved file stands unless the old file held a line of the same trimmed text that was
-// an item there too: a tie moved from outside a place to outside a place.
+// an item there too: a tie moved from outside a place to outside a place. Each such old line excuses
+// one new line, the first in the file, and is then used up.
 export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => null, moves = new Map(), binaries = new Set() }) {
   const items = [];
-  for (const finding of findings) {
-    // The empty .semgrepignore lets the engine read .git/, and git marks a binary file where the
-    // engine reads one holding NUL bytes: neither is the change's code.
+  // Per moved file and trimmed text, the new lines an old line has excused.
+  const excused = new Map();
+  const ordered = [...findings].sort((a, b) => (a.path === b.path ? a.line - b.line : a.path < b.path ? -1 : 1));
+  for (const finding of ordered) {
+    // The empty .semgrepignore lets the engine read .git/, and the engine reads a binary file too:
+    // neither is the change's code.
     if (finding.path.startsWith('.git/') || binaries.has(finding.path)) continue;
     const rule = table[finding.rule];
     const text = linesOf(finding.path)?.[finding.line - 1] ?? '';
@@ -353,8 +362,14 @@ export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => nu
     const old = moves.get(finding.path);
     if (old !== undefined && single) {
       const trimmed = text.trim();
-      const before = baseLinesOf(old) ?? [];
-      if (before.some((line) => line.trim() === trimmed && isItem(rule, old, line, true))) continue;
+      const id = `${finding.path}\0${trimmed}`;
+      if (!excused.has(id)) excused.set(id, new Set());
+      const lines = excused.get(id);
+      const standing = (baseLinesOf(old) ?? []).filter((line) => line.trim() === trimmed && isItem(rule, old, line, true)).length;
+      if (standing > 0 && (lines.has(finding.line) || lines.size < standing)) {
+        lines.add(finding.line);
+        continue;
+      }
     }
     items.push({
       file: finding.path,
@@ -400,34 +415,43 @@ export function readSemgrepOutput(text, table) {
 
 // ---------- what the change changes ----------
 
-// From `git diff --raw -z -M -C --diff-filter=AMRC` and `git diff --numstat -z -M -C` against the
-// merge base: the files the change adds, modifies, renames or copies, each one's old path when it
-// moved, and which are binary, symlinks or submodules.
-export function changesOf(raw, numstat) {
+// From `git diff-tree --raw -z` against the merge base: every file the head holds that the change
+// touches, whatever status letter git gives it, with its content's id and whether it is a symlink or
+// a submodule; and each renamed file's old path. A copy has no old path: its ties are new.
+export function changesOf(raw) {
   const changed = [];
   const moves = new Map();
   const parts = raw.split('\0');
   for (let at = 0; at < parts.length;) {
     const meta = parts[at];
     if (!meta) { at++; continue; }
-    const [, newMode, , , status] = meta.slice(1).split(' ');
-    const moved = /^[RC]/.test(status);
-    const path = moved ? parts[at + 2] : parts[at + 1];
-    if (moved) moves.set(path, parts[at + 1]);
-    changed.push({ path, kind: newMode === '120000' ? 'symlink' : newMode === '160000' ? 'submodule' : 'file' });
-    at += moved ? 3 : 2;
+    const [, newMode, , oid, status] = meta.slice(1).split(' ');
+    const paired = /^[RC]/.test(status);
+    const path = paired ? parts[at + 2] : parts[at + 1];
+    if (status.startsWith('R')) moves.set(path, parts[at + 1]);
+    changed.push({ path, oid, kind: newMode === '120000' ? 'symlink' : newMode === '160000' ? 'submodule' : 'file' });
+    at += paired ? 3 : 2;
   }
+  return { changed, moves };
+}
+
+// The changed files that are binary by their content at the head, never by an attribute: git's own
+// test, over the same bytes, read for every file in one git process.
+function binariesOf(must, changed) {
+  const files = changed.filter(({ kind }) => kind === 'file');
   const binaries = new Set();
-  const stats = numstat.split('\0');
-  for (let at = 0; at < stats.length;) {
-    const entry = stats[at];
-    if (!entry) { at++; continue; }
-    const [added, deleted, path] = entry.split('\t');
-    const name = path === '' ? stats[at + 2] : path;
-    if (added === '-' && deleted === '-') binaries.add(name);
-    at += path === '' ? 3 : 1;
+  if (!files.length) return binaries;
+  const batch = must(['cat-file', '--batch'], { input: Buffer.from(`${files.map(({ oid }) => oid).join('\n')}\n`), buffer: true });
+  let at = 0;
+  for (const { path, oid } of files) {
+    const start = batch.indexOf(10, at) + 1;
+    const [id, type, size] = batch.toString('latin1', at, start - 1).split(' ');
+    if (start === 0 || id !== oid || type !== 'blob') throw new Error(`git cat-file did not give the content of ${path}`);
+    const end = start + Number(size);
+    if (batch.subarray(start, Math.min(end, start + BINARY_BYTES)).includes(0)) binaries.add(path);
+    at = end + 1;
   }
-  return { changed, moves, binaries };
+  return binaries;
 }
 
 // Each changed text file the engine did not read is an item.
@@ -503,7 +527,7 @@ export function engineLines(findings, table, tracked) {
 export const includeOf = (path) => `/${path.replace(/[\\*?[\] ]/g, (c) => (c === '\\' ? '?' : `\\${c}`))}`;
 
 // The Semgrep job's own docker run settings (security-scan.yml), with git's rename following off,
-// so every tie in a moved or copied file is reported and judged here. `targets`, when given, are the
+// so every tie in a moved file is reported and judged here. `targets`, when given, are the
 // files read, so the engine never walks the rest of the checkout or its .git/. `includes`, when
 // given, narrow the engine's own walk, which still applies its filters.
 export function semgrepArgs({ name, target, rulesDir, baseline, maxTargetBytes = 0, targets = [], includes = [] }) {
@@ -572,9 +596,9 @@ const mustOf = (git) => (args, options) => {
 const showOf = (git) => (sha, path) => (git(['cat-file', '-e', `${sha}:${path}`]).status === 0 ? mustOf(git)(['show', `${sha}:${path}`]) : null);
 
 // What the change is, read through git as person-tokens.mjs reads it: both commits checked, their
-// merge base, the policy at the base (so a change never lets itself in), the files the change
-// adds, modifies, renames or copies, and the copy of words.json at the head. `git(args)` returns
-// { status, stdout, stderr }.
+// merge base, the policy at the base (so a change never lets itself in), every file the head holds
+// that the change touches, and the copy of words.json at the head. `git(args, { input, buffer })`
+// returns { status, stdout, stderr }, its stdout a Buffer when `buffer` is true.
 export function readInputs(git, base, head, wordsText) {
   const must = mustOf(git);
   const show = showOf(git);
@@ -591,10 +615,12 @@ export function readInputs(git, base, head, wordsText) {
   } catch (error) {
     throw new Error(`the policy at the base cannot be read: ${error.message}`);
   }
-  const { changed, moves, binaries } = changesOf(
-    must(['diff', '--raw', '-z', '-M', '-C', '--diff-filter=AMRC', mergeBase, head]),
-    must(['diff', '--numstat', '-z', '-M', '-C', mergeBase, head]),
-  );
+  // diff-tree reads none of the checkout's diff settings but the rename limit, so that and the
+  // similarity are named here. Only a file the change deletes can be a rename's old path, and for one
+  // new file.
+  const { changed, moves } = changesOf(must(['diff-tree', '-r', '--raw', '-z', '--no-abbrev', '--find-renames=50%', '-l1000',
+    '--ignore-submodules=none', '--diff-filter=d', mergeBase, head]));
+  const binaries = binariesOf(must, changed);
   if (changed.some(({ path }) => path === POLICY_FILE)) {
     notes.push(`this change writes ${POLICY_FILE}; it is read from the base commit, so its edits apply to later changes, never to this one`);
   }
@@ -614,6 +640,27 @@ function gitIn(target, deadline) {
     if (result.error?.code === 'ETIMEDOUT') throw new DidNotFinish('the deadline passed while git ran');
     return result;
   };
+}
+
+// Checks the head out with every file as the commit holds it. The engine reads the checkout, and a
+// .gitattributes of the change could have git write a file there in another encoding, so the
+// repository's own attributes file, which outranks every .gitattributes, turns each conversion off,
+// and every file is written anew, whatever the checkout held. Returns what puts that file back.
+function checkoutAsCommitted(must, target, head) {
+  const file = resolve(target, must(['rev-parse', '--git-path', 'info/attributes']).trim());
+  const before = existsSync(file) ? readFileSync(file) : null;
+  const restore = () => (before === null ? rmSync(file, { force: true }) : writeFileSync(file, before));
+  try {
+    must(['checkout', '--quiet', '--detach', head]);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, AS_COMMITTED);
+    must(['read-tree', '--empty']);
+    must(['reset', '--quiet', '--hard', head]);
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  return restore;
 }
 
 function removeQuieting(dir, root) {
@@ -643,6 +690,7 @@ export async function scan(argv, env = process.env, started = Date.now()) {
   const deadline = started + (Number.isFinite(seconds) && seconds > 0 ? seconds : ENGINE_SECONDS) * 1000;
   const run = option(argv, 'run', env.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || 1}` : randomBytes(4).toString('hex'));
   const rulesDir = mkdtempSync(join(tmpdir(), 'cloud-ties-rules-'));
+  let restoreAttributes = () => {};
   try {
     if (!/^[A-Za-z0-9_.-]+$/.test(run)) throw new Error(`--run "${String(run).slice(0, 40)}" is not a plain name`);
     const target = option(argv, 'target');
@@ -662,7 +710,7 @@ export async function scan(argv, env = process.env, started = Date.now()) {
 
     // The throwaway checkout: the head, its quieting files removed, an empty .semgrepignore.
     if (must(['status', '--porcelain']).trim() !== '') throw new Error('the checkout holds changes nothing has committed; the guard commits on top of it and would lose them');
-    must(['checkout', '--quiet', '--detach', head]);
+    restoreAttributes = checkoutAsCommitted(must, target, head);
     removeQuieting(target, target);
     writeFileSync(join(target, '.semgrepignore'), '');
     must(['add', '--all', '--force', '--', '.semgrepignore']);
@@ -674,7 +722,7 @@ export async function scan(argv, env = process.env, started = Date.now()) {
 
     const { table, isItem } = judgeOf(words, policy);
     writeFileSync(join(rulesDir, 'rules.yml'), JSON.stringify(semgrepConfig(table)));
-    // With nothing the change adds, modifies, renames or copies to read, the engine is not started.
+    // With no text file the change touches to read, the engine is not started.
     // Otherwise it walks the checkout, narrowed to those files by anchored --include patterns, and is
     // named no file: the pinned engine reads a named file whatever --max-target-bytes says (read
     // 15 Dec), so a skip the engine makes would never reach the coverage check below, while an
@@ -728,6 +776,7 @@ export async function scan(argv, env = process.env, started = Date.now()) {
     if (error instanceof DidNotFinish) items.push({ message: `the scan did not finish: ${error.message}` });
     else items.push({ message: `the scan did not run: ${error.message}` });
   } finally {
+    restoreAttributes();
     rmSync(rulesDir, { recursive: true, force: true });
   }
   return { items, notes, read, drift };

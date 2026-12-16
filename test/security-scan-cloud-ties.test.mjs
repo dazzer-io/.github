@@ -393,6 +393,31 @@ test("the engine reads the change's files as the commit holds them, whatever enc
     `${PASSED}: the engine read the file in an encoding the change chose`);
 });
 
+test("no checkout the guard makes runs a filter the change's .gitattributes asks for", async (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const base = repository.commit();
+  repository.write({ '.gitattributes': 'deploy.mjs filter=mark\n', 'deploy.mjs': TIE });
+  const head = repository.commit();
+  // The checkout stands off the head, as a pull request's merge checkout does, so the guard's first
+  // checkout writes the file. The machine's own filter leaves a mark outside the repository.
+  repository.must(['checkout', '--quiet', '--detach', base]);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
+  const before = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+  const mark = path.join(bin, 'mark');
+  repository.must(['config', 'filter.mark.smudge', `touch '${mark}' && cat`]);
+  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
+  assert.ok(!fs.existsSync(mark), `${NOT_PROVEN}: a filter the change asked for ran`);
+  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:1 google-product pipeline'],
+    `${PASSED}: the engine did not read the filtered file`);
+});
+
 // ---------- coverage, Semgrep's output and the policy at the base ----------
 
 test('a changed file missing from paths.scanned is not read; a binary and a symlink are skipped', (t) => {

@@ -450,9 +450,12 @@ jobs:
     # So it reports itself, and it reports only until CLOUD_TIES_MODE reads blocking: unset or
     # advisory, or with SECURITY_SCAN_MODE at advisory, the guard passes whatever it finds, and
     # continue-on-error lets the run pass if the job itself fails.
+    # The guard's step has a limit of its own, above the guard's and below the job's, because a job
+    # ended by its own limit cancels the whole run whatever continue-on-error says, while a step
+    # ended by its own only fails the job.
     name: Cloud ties (Semgrep)
     runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: read
     continue-on-error: ${{ vars.CLOUD_TIES_MODE == '' || vars.CLOUD_TIES_MODE == 'advisory' || vars.SECURITY_SCAN_MODE == 'advisory' }}
@@ -488,6 +491,7 @@ jobs:
           persist-credentials: false
 
       - name: Read the change for a new tie to one cloud
+        timeout-minutes: 14
         env:
           CLOUD_TIES_MODE: ${{ vars.CLOUD_TIES_MODE }}
           SECURITY_SCAN_MODE: ${{ vars.SECURITY_SCAN_MODE }}

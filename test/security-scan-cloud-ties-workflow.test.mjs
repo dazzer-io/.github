@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { MOUNT, POLICY_FILE, SEMGREP_IMAGE, cloudTiesMode } from '../security-scan/cloud-ties/guard.mjs';
+import { ENGINE_SECONDS, MOUNT, POLICY_FILE, SEMGREP_IMAGE, cloudTiesMode } from '../security-scan/cloud-ties/guard.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const WORKFLOW = '.github/workflows/security-scan.yml';
@@ -55,7 +55,11 @@ test('the cloud-ties job runs on every branch, after person-tokens, on the file\
   const keys = Object.keys(JOBS);
   assert.deepEqual(keys.slice(keys.indexOf('person-tokens')), ['person-tokens', 'cloud-ties', 'security-scan']);
   for (const [id, job] of Object.entries(JOBS)) assert.equal(JOB['runs-on'], job['runs-on'], `the job's machine is not the job ${id}'s`);
-  assert.equal(JOB['timeout-minutes'], 15);
+  // A job ended by its own limit cancels the whole run, whatever continue-on-error says; a step ended
+  // by its own only fails the job. So the guard's step ends first, and after the guard's own deadline.
+  const [step, whole] = [JOB.steps.at(-1)['timeout-minutes'], JOB['timeout-minutes']];
+  assert.ok(step * 60 > ENGINE_SECONDS && step < whole,
+    `a slow reading would cancel the required run: the guard's step is limited to ${step} minutes, its job to ${whole}, and the guard to ${ENGINE_SECONDS} seconds`);
   assert.deepEqual(JOB.permissions, { contents: 'read' });
 });
 
@@ -85,7 +89,7 @@ test('the job\'s first three steps are person-tokens\' own, byte for byte, every
 test('its last step runs the guard alone, handed the two switches and nothing else', () => {
   needJob();
   const step = JOB.steps.at(-1);
-  assert.deepEqual(Object.keys(step).sort(), ['env', 'name', 'run']);
+  assert.deepEqual(Object.keys(step).sort(), ['env', 'name', 'run', 'timeout-minutes']);
   assert.deepEqual(step.env, { CLOUD_TIES_MODE: '${{ vars.CLOUD_TIES_MODE }}', SECURITY_SCAN_MODE: '${{ vars.SECURITY_SCAN_MODE }}' });
   assert.equal(step.run, 'node .security-scan-source/security-scan/cloud-ties/guard.mjs --target target --base "$BASE_SHA" --head "$HEAD_SHA"');
   assert.doesNotMatch(linesOf(TEXT, 'cloud-ties').join('\n'), /secrets[.[]/, 'the job names a secret');

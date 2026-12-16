@@ -139,6 +139,24 @@ for (const [kind, make] of [['plugin', plugin], ['org-home', orgHome]]) test(`an
   assert.doesNotMatch(out, /no reader is named/, `an on item has no reader:\n${out}`);
 });
 
+test('a lock file in history holding npm\'s GitHub ssh address passes SP2, as the same file does at HEAD; a work list beside it still fails', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const npmLine = ['git+ssh://git', 'github.com/lanternfold/kettle.git'].join('@');
+  write(root, 'old/package-lock.json', `${JSON.stringify({ packages: { 'node_modules/kettle': { resolved: npmLine } } }, null, 1)}\n`);
+  commitAll(root, 'add an old lock file');
+  rmSync(join(root, 'old'), { recursive: true });
+  commitAll(root, 'remove it');
+  const { code, out } = run(root);
+  assert.doesNotMatch(out, /^fail +SP2:/m, `a lock file's npm line in history failed SP2:\n${out}`);
+  assert.equal(code, 0, `the repository was refused:\n${out}`);
+  write(root, 'data/work.json', WORK_LIST);
+  commitAll(root, 'add');
+  rmSync(join(root, 'data'), { recursive: true });
+  commitAll(root, 'remove');
+  assert.match(run(root).out, /^fail +SP2:/m, `${FAILS}: a work list in history passed once a lock file was skipped`);
+});
+
 // Each planted fault is refused: the run exits 1 and names the item that failed. A fault planted
 // in the organisation's home says so; the rest are planted in the plugin.
 const ORG = true;

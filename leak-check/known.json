@@ -17,6 +17,24 @@
       "path": "plugins/dazzer/hooks/recall.tsx",
       "kind": "repositories",
       "hash": "712af54aae651e1104ddf047621a8af5667d8eb6dd736141138f08e92e791fc7"
+    },
+    {
+      "repository": "dazzer-io/dazzer-chat-bridge",
+      "commit": "6d28d2dbf62e887496cfa26ddd605d2a7953df37",
+      "path": "plugins/dazzer-whatsapp/bridge/package-lock.json",
+      "kind": "emails"
+    },
+    {
+      "repository": "dazzer-io/dazzer-chat-bridge",
+      "commit": "7c3f64a81c9a17e141cbfa4eb84b86db3d270b1c",
+      "path": "plugins/dazzer-whatsapp/bridge/package-lock.json",
+      "kind": "emails"
+    },
+    {
+      "repository": "dazzer-io/dazzer-chat-bridge",
+      "commit": "65e9d6e1523beb3f33c5983b118a3922601f9b84",
+      "path": "plugins/dazzer-whatsapp/bridge/package-lock.json",
+      "kind": "emails"
     }
   ]
 }

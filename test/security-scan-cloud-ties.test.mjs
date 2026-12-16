@@ -418,6 +418,32 @@ test("no checkout the guard makes runs a filter the change's .gitattributes asks
     `${PASSED}: the engine did not read the filtered file`);
 });
 
+test('a file git compares again under the new attributes does not stop the checkout', async (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ '.gitattributes': 'deploy.mjs text eol=crlf\n', 'deploy.mjs': FILLER });
+  const base = repository.commit();
+  repository.write({ 'deploy.mjs': FILLER + TIE });
+  const head = repository.commit();
+  repository.must(['checkout', '--quiet', '--detach', base]);
+  const file = path.join(repository.dir, 'deploy.mjs');
+  assert.match(fs.readFileSync(file, 'utf8'), /\r\n/, 'the checkout did not convert the file');
+  // Dated after the index, the file is never taken as unchanged by its date: git reads it again,
+  // and with the conversion off its line ends look like an edit.
+  const ahead = new Date(Date.now() + 10 * 60 * 1000);
+  fs.utimesSync(file, ahead, ahead);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
+  const before = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
+  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:13 google-product pipeline'],
+    `${NOT_PROVEN}: a file whose line ends the checkout converted stopped the scan: ${JSON.stringify(items)}`);
+});
+
 // ---------- coverage, Semgrep's output and the policy at the base ----------
 
 test('a changed file missing from paths.scanned is not read; a binary and a symlink are skipped', (t) => {

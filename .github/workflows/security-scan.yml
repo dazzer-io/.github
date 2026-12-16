@@ -440,6 +440,59 @@ jobs:
           path: scan/
           if-no-files-found: error
 
+  cloud-ties:
+    # Refuses a new tie to one cloud outside that cloud's own place (security-scan/README.md, "Cloud
+    # ties"). It runs on the native branch too, as person-tokens does: the job semgrep, which is
+    # skipped there, reads other rules.
+    # It stays outside decide.mjs and the final job: decide.mjs reads its accepted list from the
+    # change's own head, so a change could accept its own tie. This check reads what a repository
+    # lets stand from the base commit.
+    # So it reports itself, and it reports only until CLOUD_TIES_MODE reads blocking: unset or
+    # advisory, or with SECURITY_SCAN_MODE at advisory, the guard passes whatever it finds, and
+    # continue-on-error lets the run pass if the job itself fails.
+    name: Cloud ties (Semgrep)
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    continue-on-error: ${{ vars.CLOUD_TIES_MODE == '' || vars.CLOUD_TIES_MODE == 'advisory' || vars.SECURITY_SCAN_MODE == 'advisory' }}
+    steps:
+      - name: Name this workflow's own repository and commit
+        id: source
+        env:
+          SOURCE_REPO: ${{ job.workflow_repository }}
+          SOURCE_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$SOURCE_REPO" ] || [ -z "$SOURCE_SHA" ]; then
+            echo "::error title=security-scan::the contexts job.workflow_repository and job.workflow_sha must both be set, so the check's source is known"
+            exit 1
+          fi
+          echo "repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the check at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repo }}
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ github.token }}
+          path: .security-scan-source
+          sparse-checkout: security-scan
+          persist-credentials: false
+
+      - name: Fetch the change with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the change for a new tie to one cloud
+        env:
+          CLOUD_TIES_MODE: ${{ vars.CLOUD_TIES_MODE }}
+          SECURITY_SCAN_MODE: ${{ vars.SECURITY_SCAN_MODE }}
+        run: node .security-scan-source/security-scan/cloud-ties/guard.mjs --target target --base "$BASE_SHA" --head "$HEAD_SHA"
+
   security-scan:
     name: security-scan
     needs: [plan, dependency-review, osv-scanner, gitleaks, semgrep, person-tokens]

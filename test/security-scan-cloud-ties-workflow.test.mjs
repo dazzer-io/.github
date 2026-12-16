@@ -1,7 +1,8 @@
 // The job that runs the cloud-tie guard, cloud-ties in .github/workflows/security-scan.yml: its keys,
 // its machine, its steps and its switch as GitHub reads it, held against the guard's own reading of
-// the mode; and security-scan/outside-job.mjs, which holds that a change adding one job changes
-// nothing else of that file, over texts planted in a temporary git repository. No network.
+// the mode; its own run line, run as GitHub runs it over a real change with a stand-in for docker;
+// and security-scan/outside-job.mjs, which holds that a change adding one job changes nothing else of
+// that file, over texts planted in a temporary git repository. No network.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { cloudTiesMode } from '../security-scan/cloud-ties/guard.mjs';
+import { MOUNT, POLICY_FILE, SEMGREP_IMAGE, cloudTiesMode } from '../security-scan/cloud-ties/guard.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const WORKFLOW = '.github/workflows/security-scan.yml';
@@ -88,6 +89,134 @@ test('its last step runs the guard alone, handed the two switches and nothing el
   assert.deepEqual(step.env, { CLOUD_TIES_MODE: '${{ vars.CLOUD_TIES_MODE }}', SECURITY_SCAN_MODE: '${{ vars.SECURITY_SCAN_MODE }}' });
   assert.equal(step.run, 'node .security-scan-source/security-scan/cloud-ties/guard.mjs --target target --base "$BASE_SHA" --head "$HEAD_SHA"');
   assert.doesNotMatch(linesOf(TEXT, 'cloud-ties').join('\n'), /secrets[.[]/, 'the job names a secret');
+});
+
+// ---------- the job's own run line, over a real change ----------
+
+// Said when the run line, started where the job starts it, did not have the change read.
+const NEVER = "the job's own run line never scanned the change";
+const COUNTER_IMAGE = `node@sha256:${'a'.repeat(64)}`;
+
+// Docker reads a mount source that is not an absolute path as the name of a volume, and hands the
+// container that empty volume. This stand-in refuses one, and any source at /src but the checkout.
+// Then it does each container's work in the folder mounted: the engine's, by matching the guard's
+// rules over the files it is handed, and the counter's, by running its command. It logs each mount.
+const dockerOf = ({ target, log }) => `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const engine = args.includes(${JSON.stringify(SEMGREP_IMAGE)});
+const mounts = new Map(args.flatMap((word, at) => (args[at - 1] === '-v' ? [word.split(':').slice(0, 2).reverse()] : [])));
+for (const [at, source] of mounts) {
+  const folder = path.isAbsolute(source) && fs.existsSync(source) && fs.statSync(source).isDirectory();
+  const held = folder && (at !== ${JSON.stringify(MOUNT)} || fs.realpathSync(source) === ${JSON.stringify(fs.realpathSync(target))});
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ by: engine ? 'engine' : 'counter', at, held }) + '\\n');
+  if (!held) {
+    process.stderr.write('docker: "' + source + '" at ' + at + ' is not an absolute folder holding the change\\n');
+    process.exit(125);
+  }
+}
+const root = mounts.get(${JSON.stringify(MOUNT)});
+if (!engine) {
+  const [program, ...rest] = args.slice(args.indexOf(${JSON.stringify(COUNTER_IMAGE)}) + 1);
+  process.exit(spawnSync(program, rest, { cwd: root, stdio: 'inherit' }).status ?? 127);
+}
+const included = args.flatMap((word, at) => (args[at - 1] === '--include' ? [word.slice(1)] : []));
+const files = included.length ? included : args.slice(args.indexOf('--') + 1);
+const { rules } = JSON.parse(fs.readFileSync(path.join(mounts.get('/rules'), 'rules.yml'), 'utf8'));
+const results = files.flatMap((file) => fs.readFileSync(path.join(root, file), 'utf8').split('\\n').flatMap((line, index) => rules
+  .filter((rule) => new RegExp(rule['pattern-regex'].replace('(?i)', ''), 'i').test(line))
+  .map((rule) => ({ check_id: rule.id, path: file, start: { line: index + 1 }, end: { line: index + 1 } }))));
+process.stdout.write(JSON.stringify({ results, paths: { scanned: files }, errors: [] }));
+`;
+
+// The folder the job's last step starts in: the check's source as the sparse checkout leaves it, the
+// change in target. The run line and the names it is handed are the workflow's own.
+function runTheJob(t, { base: baseFiles, head: headFiles, vars = {} }) {
+  needJob();
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-job-'));
+  t.after(() => fs.rmSync(box, { recursive: true, force: true }));
+  const target = path.join(box, 'target');
+  const bin = path.join(box, 'bin');
+  const log = path.join(box, 'mounts.log');
+  fs.cpSync(path.join(ROOT, 'security-scan'), path.join(box, '.security-scan-source', 'security-scan'), { recursive: true });
+  for (const dir of [target, bin]) fs.mkdirSync(dir);
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(path.join(bin, 'docker'), dockerOf({ target, log }), { mode: 0o755 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:GIT_|GITHUB_)/.test(name)));
+  const git = (...args) => {
+    const r = spawnSync('git', ['-C', target, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const commit = (files) => {
+    for (const [file, text] of Object.entries(files)) {
+      const full = path.join(target, file);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      if (text === null) fs.rmSync(full);
+      else fs.writeFileSync(full, text);
+    }
+    git('add', '--all');
+    git('commit', '--quiet', '--message', 'c');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '--quiet', '--initial-branch', 'main');
+  const base = commit(baseFiles);
+  const head = commit(headFiles);
+  const step = JOB.steps.at(-1);
+  const handed = Object.fromEntries(Object.entries(step.env).map(([name, text]) => {
+    const from = /^\$\{\{ vars\.([A-Z_]+) \}\}$/.exec(text)?.[1];
+    assert.ok(from, `the step's ${name} is ${text}, which this test does not evaluate`);
+    return [name, vars[from] ?? ''];
+  }));
+  const r = spawnSync('bash', ['-e', '-c', step.run], {
+    cwd: box, encoding: 'utf8', env: { ...env, ...handed, BASE_SHA: base, HEAD_SHA: head, PATH: `${bin}${path.delimiter}${env.PATH}` },
+  });
+  const mounts = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  return { code: r.status, said: `${r.stdout}${r.stderr}`, mounts: mounts.filter(({ at }) => at === MOUNT) };
+}
+const ties = (said) => said.split('\n').filter((line) => /^::(?:warning|error) /.test(line));
+
+test("the job's own run line has the change scanned, and names the tie it adds", (t) => {
+  const { code, said, mounts } = runTheJob(t, {
+    base: { 'keep.txt': 'x\n' }, head: { 'tools/run.mjs': 'export const one = 1;\nexport const tool = "gcloud";\n' },
+  });
+  assert.deepEqual(mounts, [{ by: 'engine', at: MOUNT, held: true }], `${NEVER}: ${said}`);
+  assert.equal(ties(said).length, 1, `${NEVER}: ${said}`);
+  assert.match(said, /^::warning file=tools\/run\.mjs,line=2,title=cloud-ties::tools\/run\.mjs:2 google-product pipeline: a new tie to /m, `${NEVER}: ${said}`);
+  assert.match(said, /^cloud-ties would block: 1$/m);
+  assert.equal(code, 0, `the job failed while its switch is unset: ${said}`);
+});
+
+test('armed, the job\'s own run line passes a change adding no tie and fails one adding a tie', (t) => {
+  const vars = { CLOUD_TIES_MODE: 'blocking', SECURITY_SCAN_MODE: 'blocking' };
+  const clean = runTheJob(t, { base: { 'keep.txt': 'x\n' }, head: { 'tools/run.mjs': 'export const one = 1;\n' }, vars });
+  assert.deepEqual(clean.mounts, [{ by: 'engine', at: MOUNT, held: true }], `${NEVER}: ${clean.said}`);
+  assert.match(clean.said, /^cloud-ties would block: 0$/m, `${NEVER}: ${clean.said}`);
+  assert.equal(clean.code, 0, clean.said);
+  const tied = runTheJob(t, { base: { 'keep.txt': 'x\n' }, head: { 'tools/run.mjs': 'export const tool = "gcloud";\n' }, vars });
+  assert.match(tied.said, /^::error file=tools\/run\.mjs,line=1,/m, `${NEVER}: ${tied.said}`);
+  assert.equal(tied.code, 1, tied.said);
+});
+
+// A change that only deletes a file leaves the change scan nothing to read, so the no-drift reading's
+// two containers start by themselves.
+test("the job's own run line hands the counter's container the change too", (t) => {
+  const { code, said, mounts } = runTheJob(t, {
+    base: {
+      'keep.txt': 'x\n',
+      'gone.txt': 'x\n',
+      'tools/run.mjs': 'export const tool = "gcloud";\n',
+      'count.mjs': "console.log(JSON.stringify({ path: 'tools/run.mjs', line: 1, part: 'pipeline' }));\n",
+      [POLICY_FILE]: JSON.stringify({ counter: { command: 'node count.mjs {sha}', image: COUNTER_IMAGE, reason: 'r' } }),
+    },
+    head: { 'gone.txt': null },
+  });
+  assert.deepEqual(mounts.map(({ by, held }) => `${by} ${held}`).sort(), ['counter true', 'engine true'], `${NEVER}: ${said}`);
+  assert.match(said, /read both sides: Semgrep 1 line\(s\), counter 1 line\(s\)$/m, `${NEVER}: ${said}`);
+  assert.match(said, /^cloud-ties would block: 0$/m, said);
+  assert.equal(code, 0, said);
 });
 
 // ---------- the switch ----------

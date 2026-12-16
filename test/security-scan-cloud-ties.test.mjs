@@ -1,8 +1,8 @@
 // The cloud-tie guard (security-scan/cloud-ties/guard.mjs): the rules it builds from words.json,
 // the predicates it judges each engine finding by, the coverage and copy checks, the standing
 // no-drift comparison and the switch. Pure and without Docker: a finding is made here as the engine
-// reports one (rule, path, start and end line), and the git-level test builds its own repository in a
-// temporary folder. The engine itself is read by security-scan/cloud-ties/read.mjs probe.
+// reports one (rule, path, start and end line), and the git-level tests build their own repositories in
+// temporary folders. The engine itself is read by security-scan/cloud-ties/read.mjs probe.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,13 +14,14 @@ import { parseDocument } from 'yaml';
 import {
   SEMGREP_IMAGE, MOUNT, WORDS_PATH, POLICY_FILE, COPY_FILE,
   checkWords, readWords, readPolicy, rulesOf, patternOf, jsRegExpOf, judgeOf, judge, engineLines,
-  readSemgrepOutput, changesOf, notRead, copyItem, driftItems, cloudTiesMode, semgrepArgs, includeOf, counterArgs, readInputs,
+  readSemgrepOutput, toRead, notRead, copyItem, driftItems, cloudTiesMode, semgrepArgs, includeOf, counterArgs, readInputs, scan,
 } from '../security-scan/cloud-ties/guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const WORKFLOW = path.join(here, '..', '.github', 'workflows', 'security-scan.yml');
 // The proof's own words, said only when one of these checks goes red.
 const NOT_PROVEN = 'cloud-ties: not proven';
+const PASSED = 'a new tie passed';
 
 const WORDS = readWords();
 const NO_POLICY = readPolicy(null, WORDS);
@@ -239,12 +240,168 @@ test("sign-in passes inside any cloud's place, as keptWithSignin reads a line", 
   assert.deepEqual(itemsOf({ [`${at}sign-in.mjs`]: 'export const signIn = "https://accounts.google.com/o/oauth2/v2/auth";\n' }), [`${at}sign-in.mjs:1 google-product identity`]);
 });
 
+// ---------- what the change is, read from a real repository ----------
+
+// A repository of its own in a temporary folder, removed when the test ends.
+function repositoryOf(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const git = (args, { input, buffer = false } = {}) => spawnSync('git', ['-C', dir, ...args], { input, encoding: buffer ? 'buffer' : 'utf8' });
+  const must = (args) => {
+    const result = git(args);
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const write = (files) => {
+    for (const [file, content] of Object.entries(files)) {
+      fs.rmSync(path.join(dir, file), { recursive: true, force: true });
+      if (content === null) continue;
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), content);
+    }
+    must(['add', '--all']);
+  };
+  const commit = () => {
+    must(['-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--message', 'c']);
+    return must(['rev-parse', 'HEAD']);
+  };
+  must(['init', '--quiet']);
+  return { dir, git, must, write, commit };
+}
+
+// The items left standing in these files of a change read through readInputs. The engine's part is
+// planted: it reads the files the guard hands it and no other, and reports every tie in them, as it
+// does for a file the merge base does not hold.
+function itemsRead({ git, must }, base, head, files) {
+  const read = readInputs(git, base, head, fs.readFileSync(WORDS_PATH));
+  const { table, isItem } = judgeOf(read.words, read.policy);
+  const reading = toRead(read).filter((file) => files.includes(file));
+  const linesAt = (sha) => (file) => must(['show', `${sha}:${file}`]).split('\n');
+  const texts = Object.fromEntries(reading.map((file) => [file, linesAt(head)(file).join('\n')]));
+  return judge({ ...read, findings: findingsOf(table, texts), table, isItem, linesOf: linesAt(head), baseLinesOf: linesAt(read.mergeBase) })
+    .map((item) => item.message.replace(/: a new tie to .*$/, ''));
+}
+
+const TIE = 'export const tool = "gcloud";\n';
+const FILLER = Array.from({ length: 12 }, (_, at) => `export const line${at} = ${at};\n`).join('');
+
+for (const attribute of ['-diff', 'binary']) {
+  test(`a text file the change's own .gitattributes marks ${attribute} is read, and a real binary is left out`, (t) => {
+    const repository = repositoryOf(t);
+    repository.write({ 'keep.txt': 'x\n' });
+    const base = repository.commit();
+    repository.write({
+      '.gitattributes': `src/deploy.mjs ${attribute}\nblob.bin diff\n`,
+      'src/deploy.mjs': TIE,
+      'blob.bin': Buffer.from('gs://bin\0\x01\n'),
+    });
+    assert.deepEqual(itemsRead(repository, base, repository.commit(), ['src/deploy.mjs', 'blob.bin']), ['src/deploy.mjs:1 google-product pipeline'],
+      `${PASSED}: a change took its own file out of the reading, or a binary was read`);
+  });
+}
+
+test('a copy of a file holding a tie is judged as an added file', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'a.mjs': TIE + FILLER });
+  const base = repository.commit();
+  repository.write({ 'a.mjs': `${TIE}${FILLER}export const more = 1;\n`, 'b.mjs': TIE + FILLER });
+  assert.deepEqual(itemsRead(repository, base, repository.commit(), ['b.mjs']), ['b.mjs:1 google-product pipeline'], `${PASSED}: in a copied file`);
+});
+
+test('a file moved to two places keeps its tie in one of them', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'a.mjs': TIE + FILLER });
+  const base = repository.commit();
+  repository.write({ 'a.mjs': null, 'b.mjs': TIE + FILLER, 'c.mjs': TIE + FILLER });
+  assert.equal(itemsRead(repository, base, repository.commit(), ['b.mjs', 'c.mjs']).length, 1, `${PASSED}: in the second place of a moved file`);
+});
+
+test('a moved file passes its standing tie once, and the same line pasted again is an item', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'tools/run.mjs': TIE + FILLER });
+  const base = repository.commit();
+  repository.write({ 'tools/run.mjs': null, 'lib/run.mjs': TIE + FILLER });
+  assert.deepEqual(itemsRead(repository, base, repository.commit(), ['lib/run.mjs']), [], 'a plain move was refused');
+  repository.write({ 'lib/run.mjs': `${TIE}${FILLER}  ${TIE}` });
+  assert.deepEqual(itemsRead(repository, base, repository.commit(), ['lib/run.mjs']), ['lib/run.mjs:14 google-product pipeline'],
+    `${PASSED}: a standing line excused the same line pasted again`);
+});
+
+test('in a moved file one old line excuses every rule it matches, in line order whatever order the engine reports', () => {
+  const twice = 'gcloud storage cp gs://x\n';
+  const files = { 'lib/run.sh': `${twice}echo\n${twice}` };
+  const { table } = judgeOf(WORDS, NO_POLICY);
+  const items = itemsOf(files, {
+    base: { 'tools/run.sh': twice }, moves: new Map([['lib/run.sh', 'tools/run.sh']]), findings: findingsOf(table, files).reverse(),
+  });
+  assert.ok(items.length > 1 && items.every((item) => item.startsWith('lib/run.sh:3 ')), `${PASSED}: the second line was excused: ${JSON.stringify(items)}`);
+});
+
+test('a symlink the change turns into a file is read', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  fs.symlinkSync('keep.txt', path.join(repository.dir, 'helper.mjs'));
+  repository.must(['add', '--all']);
+  const base = repository.commit();
+  repository.write({ 'helper.mjs': TIE });
+  assert.deepEqual(itemsRead(repository, base, repository.commit(), ['helper.mjs']), ['helper.mjs:1 google-product pipeline'], `${PASSED}: in a file that was a symlink`);
+});
+
+test('a submodule the change replaces by a file is read', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const inner = repository.commit();
+  repository.must(['update-index', '--add', '--cacheinfo', `160000,${inner},vendor`]);
+  const base = repository.commit();
+  repository.write({ vendor: TIE });
+  assert.deepEqual(itemsRead(repository, base, repository.commit(), ['vendor']), ['vendor:1 google-product pipeline'], `${PASSED}: in a file that was a submodule`);
+});
+
+// The engine reads the checkout, not the commit. A stand-in for docker matches the guard's own rules
+// over the files its --include patterns name, as they lie in the checkout.
+const STAND_IN = `#!${process.execPath}
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const mounts = args.flatMap((word, at) => (args[at - 1] === '-v' ? [word.split(':')[0]] : []));
+const files = args.flatMap((word, at) => (args[at - 1] === '--include' ? [word.slice(1)] : []));
+const { rules } = JSON.parse(fs.readFileSync(path.join(mounts[1], 'rules.yml'), 'utf8'));
+const results = files.flatMap((file) => fs.readFileSync(path.join(mounts[0], file), 'utf8').split('\\n').flatMap((line, index) => rules
+  .filter((rule) => new RegExp(rule['pattern-regex'].replace('(?i)', ''), 'i').test(line))
+  .map((rule) => ({ check_id: rule.id, path: file, start: { line: index + 1 }, end: { line: index + 1 } }))));
+process.stdout.write(JSON.stringify({ results, paths: { scanned: files }, errors: [] }));
+`;
+
+test("the engine reads the change's files as the commit holds them, whatever encoding its .gitattributes names", async (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const base = repository.commit();
+  repository.write({ '.gitattributes': 'deploy.mjs text working-tree-encoding=UTF-16\n' });
+  repository.write({ 'deploy.mjs': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(TIE, 'utf16le')]) });
+  const head = repository.commit();
+  assert.equal(repository.git(['show', `${head}:deploy.mjs`]).stdout, TIE);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
+  const before = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
+  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:1 google-product pipeline'],
+    `${PASSED}: the engine read the file in an encoding the change chose`);
+});
+
 // ---------- coverage, Semgrep's output and the policy at the base ----------
 
-test('a changed file missing from paths.scanned is not read; a binary and a symlink are skipped', () => {
-  const raw = ':000000 100644 0 a A\0new.mjs\0:100644 100644 b c M\0bin.png\0:000000 120000 0 d A\0link\0:100644 100644 e f R090\0old.mjs\0moved.mjs\0';
-  const numstat = '1\t0\tnew.mjs\0-\t-\tbin.png\0' + '1\t0\tlink\0' + '0\t0\t\0old.mjs\0moved.mjs\0';
-  const changes = changesOf(raw, numstat);
+test('a changed file missing from paths.scanned is not read; a binary and a symlink are skipped', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'old.mjs': FILLER, 'bin.png': Buffer.from('a\0b') });
+  const base = repository.commit();
+  fs.symlinkSync('new.mjs', path.join(repository.dir, 'link'));
+  repository.write({ 'old.mjs': null, 'moved.mjs': `${FILLER}x\n`, 'bin.png': Buffer.from('a\0c'), 'new.mjs': 'x\n' });
+  const changes = readInputs(repository.git, base, repository.commit(), fs.readFileSync(WORDS_PATH));
   assert.deepEqual([...changes.moves], [['moved.mjs', 'old.mjs']]);
   assert.deepEqual([...changes.binaries], ['bin.png']);
   assert.deepEqual(notRead(changes, new Set(['moved.mjs'])).map((item) => item.message), ['not read: new.mjs']);
@@ -260,30 +417,17 @@ test("Semgrep's output missing paths.scanned or a result's start.line cannot be 
   assert.throws(() => readSemgrepOutput('not json', table), /not JSON/);
 });
 
-test('the policy is read at the base, so a policy the change writes is refused for it', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-'));
-  const git = (args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
-  const commit = () => {
-    git(['add', '--all']);
-    git(['-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--message', 'c']);
-    return git(['rev-parse', 'HEAD']).stdout.trim();
-  };
-  try {
-    git(['init', '--quiet']);
-    fs.writeFileSync(path.join(dir, 'keep.txt'), 'x\n');
-    const base = commit();
-    fs.mkdirSync(path.join(dir, '.github'));
-    fs.writeFileSync(path.join(dir, POLICY_FILE), JSON.stringify({ guards: [{ path: 'a.mjs', line: 'gcloud', reason: 'r' }] }));
-    fs.writeFileSync(path.join(dir, 'a.mjs'), 'gcloud\n');
-    const head = commit();
-    const read = readInputs(git, base, head, fs.readFileSync(WORDS_PATH));
-    assert.deepEqual(read.policy.guards, []);
-    assert.ok(read.notes.some((note) => note.includes('its edits apply to later changes')));
-    assert.deepEqual(itemsOf({ 'a.mjs': 'gcloud\n' }, { policy: read.policy }), ['a.mjs:1 google-product pipeline']);
-    assert.deepEqual(readInputs(git, head, head, fs.readFileSync(WORDS_PATH)).policy.guards.length, 1);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('the policy is read at the base, so a policy the change writes is refused for it', (t) => {
+  const { git, write, commit } = repositoryOf(t);
+  write({ 'keep.txt': 'x\n' });
+  const base = commit();
+  write({ [POLICY_FILE]: JSON.stringify({ guards: [{ path: 'a.mjs', line: 'gcloud', reason: 'r' }] }), 'a.mjs': 'gcloud\n' });
+  const head = commit();
+  const read = readInputs(git, base, head, fs.readFileSync(WORDS_PATH));
+  assert.deepEqual(read.policy.guards, []);
+  assert.ok(read.notes.some((note) => note.includes('its edits apply to later changes')));
+  assert.deepEqual(itemsOf({ 'a.mjs': 'gcloud\n' }, { policy: read.policy }), ['a.mjs:1 google-product pipeline']);
+  assert.deepEqual(readInputs(git, head, head, fs.readFileSync(WORDS_PATH)).policy.guards.length, 1);
 });
 
 // ---------- the standing no-drift reading ----------

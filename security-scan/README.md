@@ -158,8 +158,10 @@ command or region) outside that cloud's place. Semgrep's open-source engine, the
 `semgrep` pins, matches the words against the merge base, so a tie already there is not the change's.
 A line that is a comment alone is not a tie. Firebase sign-in is kept on every cloud, so its words
 pass inside any cloud's place. A tie in a moved file passes only when it already stood outside its
-place in the old one. Two more things count as an item: a changed text file the engine did not
-read, and a scan that did not run.
+place in the old one. Three more things count as an item: a changed text file the engine did not
+read; a file the engine did not finish reading, such as one where a rule ran out of time, or any
+error of the engine's that names a file; and a scan that did not run. Only an engine warning that
+names no file and is not a timeout is a notice.
 
 **The three steps.** The job runs them as the job `semgrep` runs its own, since a runner's Docker
 daemon may run in a container of its own that shares only `$GITHUB_WORKSPACE` with the job:

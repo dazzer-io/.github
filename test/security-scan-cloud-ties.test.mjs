@@ -526,6 +526,36 @@ test("Semgrep's output missing paths.scanned or a result's start.line cannot be 
   assert.throws(() => readSemgrepOutput('not json', table), /not JSON/);
 });
 
+// Semgrep reports a rule that ran out of time on a file as a warning naming the file: that file was
+// only partly read, so a new tie in it could pass as clean.
+test('a rule that ran out of time on a file, or an engine warning naming a file, is an item; a warning naming none is a notice', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const base = repository.commit();
+  repository.write({ 'a.mjs': 'export const a = 1;\n' });
+  const head = repository.commit();
+  const { out, items } = threeSteps(t, repository.dir, base, head);
+  assert.deepEqual(items, []);
+  const answer = JSON.parse(fs.readFileSync(path.join(out, OUT.answer), 'utf8'));
+  const cases = [
+    [{ code: 3, level: 'warn', type: 'Timeout', rule_id: 'rules.ct-0', message: 'Timeout when running rules.ct-0 on a.mjs', path: 'a.mjs' }, 'a.mjs'],
+    [{ code: 3, level: 'warn', type: ['Timeout', []], message: 'Timeout', path: '/src/a.mjs' }, 'a.mjs'],
+    [{ code: 3, level: 'warn', type: 'Timeout', message: 'Timeout on some file' }, undefined],
+    [{ code: 2, level: 'warn', type: 'Other', message: 'could not read a.mjs', path: './a.mjs' }, 'a.mjs'],
+  ];
+  for (const [error, file] of cases) {
+    fs.writeFileSync(path.join(out, OUT.answer), JSON.stringify({ ...answer, errors: [error] }));
+    const { items: got, notes } = judgeChange(['--target', repository.dir, '--out', out]);
+    assert.equal(got.length, 1, `a rule that ran out of time on a file was not an item: ${JSON.stringify(error)} was read as items ${JSON.stringify(got)}, notes ${JSON.stringify(notes)}`);
+    assert.match(got[0].message, /^the engine did not finish reading/, JSON.stringify(got[0]));
+    assert.equal(got[0].file, file);
+  }
+  fs.writeFileSync(path.join(out, OUT.answer), JSON.stringify({ ...answer, errors: [{ code: 2, level: 'warn', type: 'Other', message: 'a rule is slow' }] }));
+  const plain = judgeChange(['--target', repository.dir, '--out', out]);
+  assert.deepEqual(plain.items, []);
+  assert.ok(plain.notes.includes('the engine warned: a rule is slow'), JSON.stringify(plain.notes));
+});
+
 test('the policy is read at the base, so a policy the change writes is refused for it', (t) => {
   const { git, write, commit } = repositoryOf(t);
   write({ 'keep.txt': 'x\n' });

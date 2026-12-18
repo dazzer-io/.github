@@ -408,9 +408,29 @@ export function readSemgrepOutput(text, table) {
   });
   const errors = json.errors.map((error, index) => {
     if (!isObject(error)) throw new Error(`Semgrep's error ${index + 1} is not an object`);
-    return { level: typeof error.level === 'string' ? error.level : 'error', message: String(error.message ?? error.type ?? 'no message').slice(0, 300) };
+    const type = Array.isArray(error.type) ? error.type[0] : error.type;
+    return {
+      level: typeof error.level === 'string' ? error.level : 'error',
+      type: typeof type === 'string' ? type : undefined,
+      path: typeof error.path === 'string' && error.path ? clean(error.path) : undefined,
+      message: String(error.message ?? type ?? 'no message').slice(0, 300),
+    };
   });
   return { findings, scanned: new Set(json.paths.scanned.map(clean)), errors };
+}
+
+// Semgrep's errors as items and notices. A rule that ran out of time on a file (level warn, type
+// Timeout) leaves that file partly read, so a new tie in it could pass as clean: it is an item, as is
+// any error naming a file. Only a warning that names no file and is not a timeout is a notice.
+export function engineErrors(errors) {
+  const items = [];
+  const notes = [];
+  for (const error of errors) {
+    if (error.level === 'warn' && error.type !== 'Timeout' && !error.path) notes.push(`the engine warned: ${error.message}`);
+    else if (error.level === 'warn') items.push({ ...(error.path && { file: error.path }), message: `the engine did not finish reading ${error.path ?? 'a file'}: ${error.message}` });
+    else items.push({ ...(error.path && { file: error.path }), message: `the engine reported an error: ${error.message}` });
+  }
+  return { items, notes };
 }
 
 // ---------- what the change changes ----------
@@ -689,10 +709,9 @@ export function judgeChange(argv) {
     items.push(...inputs.items);
     const { table, isItem } = judgeOf(words, policy);
     const output = toRead(inputs).length ? answerOf(out, table) : { findings: [], scanned: new Set(), errors: [] };
-    for (const error of output.errors) {
-      if (error.level === 'warn') notes.push(`the engine warned: ${error.message}`);
-      else items.push({ message: `the engine reported an error: ${error.message}` });
-    }
+    const engine = engineErrors(output.errors);
+    notes.push(...engine.notes);
+    items.push(...engine.items);
     const show = showOf(git);
     const cache = new Map();
     const linesAt = (sha) => (path) => {

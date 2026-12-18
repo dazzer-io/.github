@@ -268,7 +268,9 @@
           "part": "signin_kept",
           "matchers": [
             {
-              "token": "firebase"
+              "pattern": "firebase(?![_-]?uid)",
+              "flags": "i",
+              "what": "Firebase, less the user record's standing column firebase_uid (firebaseUid, u.firebase_uid, redeemed_firebase_uid): a column name read or written is the schema's, not a new tie"
             },
             {
               "token": "identitytoolkit.googleapis.com"

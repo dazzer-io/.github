@@ -11,22 +11,29 @@
 // keptWithSignin, each cloud's place, and the calling repository's own guards and homes in its
 // .github/cloud-ties.json, read at the base commit so a change never lets itself in.
 //
-// It works on a throwaway checkout: it checks out the head as the commit holds it, whatever the
-// change's .gitattributes says, removes the change's quieting files, writes an empty .semgrepignore
-// and commits that on top, as the Semgrep job does. It refuses a
-// checkout holding changes nothing has committed, so a local run never loses work.
+// Three steps, the guard running the first and the last. The engine's container is started by the
+// workflow step between them, never here: on our machines the container engine runs beside the job
+// and sees only the job's work folder, so every folder it is handed lies there.
 //
-// Reporting only until CLOUD_TIES_MODE and SECURITY_SCAN_MODE both read blocking: then it exits 1
-// on any item. A scan that cannot run, or does not finish inside --engine-seconds, is an item.
+//   guard.mjs prepare --target <checkout> --base <commit> --head <commit> --out <folder>
+//       reads the change through git, checks the head out as the commit holds it (whatever the
+//       change's .gitattributes says), removes the change's quieting files, writes an empty
+//       .semgrepignore and commits that on top, as the Semgrep job does. It refuses a checkout
+//       holding changes nothing has committed, so a local run never loses work. Into --out, which
+//       must lie inside GITHUB_WORKSPACE when that is set, it writes the rules, the files to read
+//       and the commit the engine compares with, and records the change, or why it could not read it.
+//   the engine's run: engineRun below, written out in the workflow step; its answer and exit code
+//       land in --out.
+//   guard.mjs judge --target <checkout> --out <folder>
+//       judges the engine's answer and says each item. An answer missing, empty or unreadable, or an
+//       exit code other than 0 or 1, is an item: the scan did not run.
 //
-// usage: guard.mjs --target <checkout> --base <commit> --head <commit>
-//          [--engine-seconds <n>] [--max-target-bytes <n>] [--run <id>]
+// Reporting only until CLOUD_TIES_MODE and SECURITY_SCAN_MODE both read blocking: then judge exits
+// 1 on any item.
 
-import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readMode } from '../decide.mjs';
 
@@ -35,8 +42,11 @@ export const SEMGREP_IMAGE = 'semgrep/semgrep:1.182.0@sha256:4a34048c04fef049f71
 export const WORDS_PATH = fileURLToPath(new URL('./words.json', import.meta.url));
 export const POLICY_FILE = '.github/cloud-ties.json';
 export const COPY_FILE = '.github/cloud-words.json';
+// Where the engine's container sees the checkout and --out.
 export const MOUNT = '/src';
-export const ENGINE_SECONDS = 720;
+export const OUT_MOUNT = '/out';
+// What prepare and the engine leave in --out, and judge reads.
+export const OUT = Object.freeze({ rules: 'rules.yml', includes: 'includes', baseline: 'baseline', change: 'change.json', answer: 'semgrep.out', exit: 'semgrep.exit' });
 const QUIETING = new Set(['.semgrepignore', '.gitleaksignore', '.gitleaks.toml', 'osv-scanner.toml']);
 // git reads a file as binary when its first 8000 bytes hold a NUL.
 const BINARY_BYTES = 8000;
@@ -143,7 +153,7 @@ export function readWords(text = readFileSync(WORDS_PATH, 'utf8')) {
   return checkWords(JSON.parse(text));
 }
 
-const EMPTY_POLICY = Object.freeze({ neverRead: [], places: [], guards: [], homes: [], counter: null });
+const EMPTY_POLICY = Object.freeze({ neverRead: [], places: [], guards: [], homes: [] });
 
 // A repository's own policy: what is true only there. Read at the base commit.
 export function readPolicy(text, words) {
@@ -154,7 +164,7 @@ export function readPolicy(text, words) {
   } catch (error) {
     throw new Error(`${POLICY_FILE} is not JSON: ${error.message}`);
   }
-  checkKeys(policy, ['about', 'neverRead', 'places', 'guards', 'homes', 'counter'], POLICY_FILE);
+  checkKeys(policy, ['about', 'neverRead', 'places', 'guards', 'homes'], POLICY_FILE);
   const list = (key) => {
     const value = policy[key] ?? [];
     if (!Array.isArray(value)) throw new Error(`${POLICY_FILE}'s ${key} is not a list`);
@@ -182,17 +192,7 @@ export function readPolicy(text, words) {
       throw new Error(`a home of ${POLICY_FILE} has lineStarts that are not a list of text`);
     }
   }
-  let counter = null;
-  if (policy.counter !== undefined) {
-    checkKeys(policy.counter, ['command', 'image', 'reason'], `${POLICY_FILE}'s counter`);
-    const { command, image } = policy.counter;
-    if (!isText(command) || !command.includes('{sha}') || command.trim().split(/\s+/)[0] !== 'node') {
-      throw new Error(`${POLICY_FILE}'s counter command must start with node and hold {sha}`);
-    }
-    if (!isText(image) || !/^[^\s@]+@sha256:[0-9a-f]{64}$/.test(image)) throw new Error(`${POLICY_FILE}'s counter image is not pinned by its digest`);
-    counter = { command, image };
-  }
-  return { neverRead, places, guards, homes, counter };
+  return { neverRead, places, guards, homes };
 }
 
 // ---------- the rules ----------
@@ -469,56 +469,7 @@ export function copyItem(copy, words) {
   return Buffer.compare(Buffer.from(copy), Buffer.from(words)) === 0 ? [] : [{ file: COPY_FILE, message: `${COPY_FILE} is not the copy of the scan's cloud words` }];
 }
 
-// ---------- the standing no-drift reading ----------
-
-const key = ({ path, line, part }) => `${path}\0${line}\0${part}`;
-
-// The counter's JSON lines, one { path, line, part } each; anything else is a malformed line.
-export function parseCounterLines(stdout) {
-  return String(stdout).split('\n').filter((line) => line.trim() !== '').map((line) => {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      entry = null;
-    }
-    if (!isObject(entry) || !isText(entry.path) || !Number.isInteger(entry.line) || entry.line < 1 || !isText(entry.part)) {
-      throw new Error(`the counter printed a malformed line: ${line.slice(0, 120)}`);
-    }
-    return { path: entry.path, line: entry.line, part: entry.part };
-  });
-}
-
-// One comparison, both ways, on path, line and part; counts are never compared on their own.
-// `engine`: the engine's lines; `counter`: { code, stdout } of the counter's run.
-export function driftItems(engine, counter, scanned = null) {
-  if (counter.code !== 0) return { ran: false, items: [{ message: `the counter did not run: it exited ${counter.code}${counter.why ? ` (${counter.why})` : ''}` }] };
-  let lines;
-  try {
-    lines = parseCounterLines(counter.stdout);
-  } catch (error) {
-    return { ran: false, items: [{ message: `the counter did not run: ${error.message}` }] };
-  }
-  const engineKeys = new Map(engine.map((entry) => [key(entry), entry]));
-  const counterKeys = new Map(lines.map((entry) => [key(entry), entry]));
-  const items = [];
-  for (const [id, entry] of engineKeys) if (!counterKeys.has(id)) items.push({ file: entry.path, line: entry.line, message: `the matchers disagree: ${entry.path}:${entry.line} ${entry.part} (Semgrep only)` });
-  for (const [id, entry] of counterKeys) if (!engineKeys.has(id)) items.push({ file: entry.path, line: entry.line, message: `the matchers disagree: ${entry.path}:${entry.line} ${entry.part} (counter only)` });
-  if (scanned) {
-    for (const path of new Set(lines.map((entry) => entry.path))) if (!scanned.has(path)) items.push({ file: path, message: `not read: ${path}` });
-  }
-  return { ran: true, items, engineCount: engineKeys.size, counterCount: counterKeys.size };
-}
-
-// The engine's side: every hit of a readiness rule on a file the tree lists (never .git/, which the
-// empty .semgrepignore lets it read), onlyIn alone applied.
-export function engineLines(findings, table, tracked) {
-  return findings
-    .filter(({ path, rule }) => tracked.has(path) && (!table[rule].onlyIn || table[rule].onlyIn.test(path)))
-    .map(({ path, line, rule }) => ({ path, line, part: table[rule].part }));
-}
-
-// ---------- the containers ----------
+// ---------- the engine's run ----------
 
 // One file as an --include pattern: anchored at the checkout's root, every glob character and space
 // escaped, so it matches that path and no other. The engine's patterns take no escaped backslash
@@ -526,67 +477,27 @@ export function engineLines(findings, table, tracked) {
 // is read too, and the baseline drops its ties as not new.
 export const includeOf = (path) => `/${path.replace(/[\\*?[\] ]/g, (c) => (c === '\\' ? '?' : `\\${c}`))}`;
 
-// The Semgrep job's own docker run settings (security-scan.yml), with git's rename following off,
-// so every tie in a moved file is reported and judged here. `targets`, when given, are the
-// files read, so the engine never walks the rest of the checkout or its .git/. `includes`, when
-// given, narrow the engine's own walk, which still applies its filters.
-export function semgrepArgs({ name, target, rulesDir, baseline, maxTargetBytes = 0, targets = [], includes = [] }) {
+// The engine's one container run, every argument after the container engine's own command: the
+// workflow step's, as test/security-scan-cloud-ties-workflow.test.mjs holds, and read.mjs's. The
+// Semgrep job's own settings, with git's rename following off, so every tie in a moved file is
+// reported and judged here; the rules read from --out and the answer written there. `includes` are
+// the words prepare wrote, which narrow the engine's walk; `name` and `maxTargetBytes` are read.mjs's.
+export function engineRun({ target, out, baseline, includes = [], image = SEMGREP_IMAGE, maxTargetBytes = 0, name }) {
   return [
-    'run', '--rm', '--name', name,
-    '-v', `${target}:${MOUNT}`, '-v', `${rulesDir}:/rules:ro`, '-w', MOUNT,
+    'run', '--rm', ...(name ? ['--name', name] : []),
+    '-v', `${target}:${MOUNT}`, '-v', `${out}:${OUT_MOUNT}`, '-w', MOUNT,
     '-e', 'SEMGREP_SEND_METRICS=off',
     '-e', 'GIT_CONFIG_COUNT=2', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', `GIT_CONFIG_VALUE_0=${MOUNT}`,
     '-e', 'GIT_CONFIG_KEY_1=diff.renames', '-e', 'GIT_CONFIG_VALUE_1=false',
-    SEMGREP_IMAGE,
-    'semgrep', 'scan', '--config', '/rules/rules.yml',
-    ...(baseline ? ['--baseline-commit', baseline] : []),
-    '--max-target-bytes', String(maxTargetBytes), '--disable-nosem', '--no-git-ignore', '--metrics', 'off', '--json',
-    ...includes.flatMap((pattern) => ['--include', pattern]),
-    ...(targets.length ? ['--', ...targets] : []),
+    image,
+    'semgrep', 'scan', '--config', `${OUT_MOUNT}/${OUT.rules}`, '--baseline-commit', baseline,
+    '--max-target-bytes', String(maxTargetBytes), '--disable-nosem', '--no-git-ignore', '--metrics', 'off',
+    '--json', '--output', `${OUT_MOUNT}/${OUT.answer}`,
+    ...includes,
   ];
 }
 
-// The counter a base policy declares, in the node image it pins: no network, no Docker socket, no
-// environment, the checkout read-only and nothing else mounted, as the checkout's own user.
-export function counterArgs({ name, target, image, command, sha, uid, gid }) {
-  const argv = command.trim().split(/\s+/).map((word) => word.replaceAll('{sha}', sha));
-  return ['run', '--rm', '--name', name, '--network', 'none', '--user', `${uid}:${gid}`, '-v', `${target}:${MOUNT}:ro`, '-w', MOUNT, image, ...argv];
-}
-
-function stopContainer(name) {
-  spawnSync('docker', ['rm', '--force', name], { stdio: 'ignore', timeout: 60_000 });
-}
-
-// One container, stopped and removed when the run's deadline passes.
-export function runContainer(args, deadline) {
-  const name = args[args.indexOf('--name') + 1];
-  return new Promise((resolve) => {
-    const left = deadline - Date.now();
-    if (left <= 0) return resolve({ timedOut: true, code: null, stdout: '', stderr: '' });
-    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    const out = [];
-    const err = [];
-    let timedOut = false;
-    child.stdout.on('data', (chunk) => out.push(chunk));
-    child.stderr.on('data', (chunk) => err.push(chunk));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      stopContainer(name);
-      child.kill('SIGKILL');
-    }, left);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      resolve({ timedOut, code: null, stdout: '', stderr: error.message });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut) stopContainer(name);
-      resolve({ timedOut, code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') });
-    });
-  });
-}
-
-// ---------- the run ----------
+// ---------- the two commands ----------
 
 const mustOf = (git) => (args, options) => {
   const result = git(args, options);
@@ -628,39 +539,26 @@ export function readInputs(git, base, head, wordsText) {
   return { mergeBase, words, policy, changed, moves, binaries, notes, items: copyItem(copy === null ? null : Buffer.from(copy), wordsText) };
 }
 
-class DidNotFinish extends Error {}
-
-function gitIn(target, deadline) {
+function gitIn(target) {
   // A GIT_* variable from the caller would point git elsewhere.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
-  return (args, { input, buffer = false } = {}) => {
-    const left = deadline - Date.now();
-    if (left <= 0) throw new DidNotFinish('the deadline passed while git ran');
-    const result = spawnSync('git', ['-C', target, ...args], { env, input, timeout: left, maxBuffer: 1024 * 1024 * 1024, encoding: buffer ? 'buffer' : 'utf8' });
-    if (result.error?.code === 'ETIMEDOUT') throw new DidNotFinish('the deadline passed while git ran');
-    return result;
-  };
+  return (args, { input, buffer = false } = {}) =>
+    spawnSync('git', ['-C', target, ...args], { env, input, maxBuffer: 1024 * 1024 * 1024, encoding: buffer ? 'buffer' : 'utf8' });
 }
 
 // Checks the head out with every file as the commit holds it. The engine reads the checkout, and a
 // .gitattributes of the change could have git write a file there in another encoding, so the
 // repository's own attributes file, which outranks every .gitattributes, turns each conversion off,
-// and every file is written anew, whatever the checkout held. Returns what puts that file back.
+// and every file is written anew, whatever the checkout held. The file stays for the engine's own
+// checkout of the base; one holding anything else is a person's, never overwritten.
 function checkoutAsCommitted(must, target, head) {
   const file = resolve(target, must(['rev-parse', '--git-path', 'info/attributes']).trim());
-  const before = existsSync(file) ? readFileSync(file) : null;
-  const restore = () => (before === null ? rmSync(file, { force: true }) : writeFileSync(file, before));
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, AS_COMMITTED);
-    must(['checkout', '--quiet', '--force', '--detach', head]);
-    must(['read-tree', '--empty']);
-    must(['reset', '--quiet', '--hard', head]);
-  } catch (error) {
-    restore();
-    throw error;
-  }
-  return restore;
+  if (existsSync(file) && readFileSync(file, 'utf8') !== AS_COMMITTED) throw new Error(`${file} holds attributes of its own, which the guard would replace`);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, AS_COMMITTED);
+  must(['checkout', '--quiet', '--force', '--detach', head]);
+  must(['read-tree', '--empty']);
+  must(['reset', '--quiet', '--hard', head]);
 }
 
 function removeQuieting(dir, root) {
@@ -674,45 +572,55 @@ function removeQuieting(dir, root) {
   }
 }
 
-function option(argv, name, fallback) {
+function option(argv, name) {
   const at = argv.indexOf(`--${name}`);
-  return at >= 0 ? argv[at + 1] : fallback;
+  return at >= 0 ? argv[at + 1] : undefined;
 }
 
-// The whole reading. Returns { items, notes, read, drift } and never throws for a scan that cannot
-// run: that is an item.
-export async function scan(argv, env = process.env, started = Date.now()) {
-  const items = [];
-  const notes = [];
-  const read = {};
-  let drift = null;
-  const seconds = Number(option(argv, 'engine-seconds', String(ENGINE_SECONDS)));
-  const deadline = started + (Number.isFinite(seconds) && seconds > 0 ? seconds : ENGINE_SECONDS) * 1000;
-  const run = option(argv, 'run', env.GITHUB_RUN_ID ? `${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT || 1}` : randomBytes(4).toString('hex'));
-  const rulesDir = mkdtempSync(join(tmpdir(), 'cloud-ties-rules-'));
-  let restoreAttributes = () => {};
+function targetOf(argv) {
+  const named = option(argv, 'target');
+  if (!named || !existsSync(named)) throw new Error('--target names no checkout');
+  return resolve(named);
+}
+
+const within = (root, path) => {
+  const rest = relative(root, path);
+  return rest !== '' && !isAbsolute(rest) && rest.split(sep)[0] !== '..';
+};
+
+// --out, made if missing: inside GITHUB_WORKSPACE when that is set, where it really lies, since the
+// container engine beside the job sees no other folder. Its parent is read first, so nothing is
+// made outside.
+export function outOf(argv, workspace) {
+  const named = option(argv, 'out');
+  if (!named) throw new Error('--out names no folder');
+  const out = resolve(named);
+  const refuse = () => new Error(`--out ${out} lies outside GITHUB_WORKSPACE (${workspace}), where the engine's container would find nothing`);
+  if (workspace) {
+    const [root, parent] = [realpathSync(workspace), dirname(out)];
+    if (!existsSync(parent) || !(realpathSync(parent) === root || within(root, realpathSync(parent)))) throw refuse();
+  }
+  mkdirSync(out, { recursive: true });
+  if (workspace && !within(realpathSync(workspace), realpathSync(out))) throw refuse();
+  return out;
+}
+
+// The first step. Throws only when --out is refused; anything else it records for judge to say.
+export function prepare(argv, env = process.env) {
+  const out = outOf(argv, env.GITHUB_WORKSPACE);
+  // A folder kept from an earlier run never hands judge an old answer.
+  for (const name of Object.values(OUT)) rmSync(join(out, name), { force: true });
+  let change;
   try {
-    if (!/^[A-Za-z0-9_.-]+$/.test(run)) throw new Error(`--run "${String(run).slice(0, 40)}" is not a plain name`);
-    const named = option(argv, 'target');
-    const base = option(argv, 'base');
-    const head = option(argv, 'head');
-    if (!named || !existsSync(named)) throw new Error('--target names no checkout');
-    // Absolute: docker reads a relative mount source as a volume's name and mounts that empty volume.
-    const target = resolve(named);
-    const maxTargetBytes = Number(option(argv, 'max-target-bytes', '0'));
-    if (!Number.isInteger(maxTargetBytes)) throw new Error('--max-target-bytes is not a whole number');
-    const git = gitIn(target, deadline);
+    const target = targetOf(argv);
+    const [base, head] = [option(argv, 'base'), option(argv, 'head')];
+    const git = gitIn(target);
     const must = mustOf(git);
-    const show = showOf(git);
-    const wordsText = readFileSync(WORDS_PATH);
-    const { mergeBase, words, policy, changed, moves, binaries, notes: noted, items: found } = readInputs(git, base, head, wordsText);
-    Object.assign(read, { base, mergeBase, head });
-    notes.push(...noted);
-    items.push(...found);
+    const { mergeBase, words, policy, changed, binaries } = readInputs(git, base, head, readFileSync(WORDS_PATH));
 
     // The throwaway checkout: the head, its quieting files removed, an empty .semgrepignore.
-    if (must(['status', '--porcelain']).trim() !== '') throw new Error('the checkout holds changes nothing has committed; the guard commits on top of it and would lose them');
-    restoreAttributes = checkoutAsCommitted(must, target, head);
+    if (must(['status', '--porcelain', '--untracked-files=normal']).trim() !== '') throw new Error('the checkout holds changes nothing has committed; the guard commits on top of it and would lose them');
+    checkoutAsCommitted(must, target, head);
     removeQuieting(target, target);
     writeFileSync(join(target, '.semgrepignore'), '');
     must(['add', '--all', '--force', '--', '.semgrepignore']);
@@ -722,66 +630,82 @@ export async function scan(argv, env = process.env, started = Date.now()) {
         'commit', '--quiet', '--no-verify', '--message', "cloud-ties: remove the change's own ignore files before scanning"]);
     }
 
-    const { table, isItem } = judgeOf(words, policy);
-    writeFileSync(join(rulesDir, 'rules.yml'), JSON.stringify(semgrepConfig(table)));
-    // With no text file the change touches to read, the engine is not started.
+    writeFileSync(join(out, OUT.rules), JSON.stringify(semgrepConfig(judgeOf(words, policy).table)));
+    writeFileSync(join(out, OUT.baseline), mergeBase);
+    // With no text file the change touches to read, no includes file: the engine is not started.
     // Otherwise it walks the checkout, narrowed to those files by anchored --include patterns, and is
     // named no file: the pinned engine reads a named file whatever --max-target-bytes says (read
-    // 15 Dec), so a skip the engine makes would never reach the coverage check below, while an
-    // unnarrowed walk reads the whole tree on every change. A list that would overflow a command
-    // line walks the whole checkout.
-    let output = { findings: [], scanned: new Set(), errors: [] };
+    // 15 Dec), so a skip the engine makes would never reach the coverage check, while an unnarrowed
+    // walk reads the whole tree on every change. A list that would overflow a command line leaves
+    // the includes empty, and the engine walks the whole checkout.
     const reading = toRead({ changed, binaries });
     if (reading.length) {
-      const includes = reading.map(includeOf);
-      const fits = includes.reduce((sum, pattern) => sum + pattern.length + 11, 0) <= 1_000_000;
-      const engine = await runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}`, target, rulesDir, baseline: mergeBase, maxTargetBytes, includes: fits ? includes : [] }), deadline);
-      if (engine.timedOut) throw new DidNotFinish(`the engine was stopped at ${seconds} seconds`);
-      if (engine.code !== 0 && engine.code !== 1) throw new Error(`the engine exited ${engine.code}: ${engine.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`);
-      output = readSemgrepOutput(engine.stdout, table);
+      const includes = reading.flatMap((path) => ['--include', includeOf(path)]);
+      const fits = includes.reduce((sum, word) => sum + word.length + 1, 0) <= 1_000_000;
+      writeFileSync(join(out, OUT.includes), fits ? includes.map((word) => `${word}\0`).join('') : '');
     }
+    change = { base, head };
+  } catch (error) {
+    change = { error: error.message };
+  }
+  writeFileSync(join(out, OUT.change), `${JSON.stringify(change)}\n`);
+  return change;
+}
+
+// The engine's answer, read from --out: its exit code first, then its JSON.
+function answerOf(out, table) {
+  const read = (name) => (existsSync(join(out, name)) ? readFileSync(join(out, name), 'utf8') : null);
+  const code = read(OUT.exit)?.trim() ?? null;
+  if (code !== '0' && code !== '1') throw new Error(code === null ? 'the engine left no exit code' : `the engine exited ${code.slice(0, 40)}`);
+  const text = read(OUT.answer);
+  if (!text?.trim()) throw new Error("the engine's answer is missing or empty");
+  return readSemgrepOutput(text, table);
+}
+
+// The last step. Returns { items, notes, read } and never throws for a scan that did not run:
+// that is an item.
+export function judgeChange(argv) {
+  const items = [];
+  const notes = [];
+  const read = {};
+  try {
+    const target = targetOf(argv);
+    const named = option(argv, 'out');
+    if (!named) throw new Error('--out names no folder');
+    const out = resolve(named);
+    let change;
+    try {
+      change = JSON.parse(readFileSync(join(out, OUT.change), 'utf8'));
+    } catch {
+      throw new Error(`guard.mjs prepare left no record in ${out}`);
+    }
+    if (change.error !== undefined) throw new Error(String(change.error));
+    const git = gitIn(target);
+    const wordsText = readFileSync(WORDS_PATH);
+    const inputs = readInputs(git, change.base, change.head, wordsText);
+    const { mergeBase, words, policy, moves, binaries } = inputs;
+    Object.assign(read, { base: change.base, mergeBase, head: change.head });
+    notes.push(...inputs.notes);
+    items.push(...inputs.items);
+    const { table, isItem } = judgeOf(words, policy);
+    const output = toRead(inputs).length ? answerOf(out, table) : { findings: [], scanned: new Set(), errors: [] };
     for (const error of output.errors) {
       if (error.level === 'warn') notes.push(`the engine warned: ${error.message}`);
       else items.push({ message: `the engine reported an error: ${error.message}` });
     }
+    const show = showOf(git);
     const cache = new Map();
     const linesAt = (sha) => (path) => {
       const id = `${sha}:${path}`;
       if (!cache.has(id)) cache.set(id, show(sha, path)?.split(/\r?\n/) ?? null);
       return cache.get(id);
     };
-    items.push(...judge({ findings: output.findings, table, isItem, linesOf: linesAt(head), baseLinesOf: linesAt(mergeBase), moves, binaries }));
-    items.push(...notRead({ changed, binaries }, output.scanned));
-
-    if (policy.counter) {
-      const readiness = rulesOf(words, words.selections.readiness);
-      writeFileSync(join(rulesDir, 'rules.yml'), JSON.stringify(semgrepConfig(readiness)));
-      const owner = statSync(target);
-      const tracked = new Set(must(['ls-tree', '-r', '-z', '--full-tree', head]).split('\0').filter(Boolean)
-        .map((entry) => entry.split('\t')).filter(([meta]) => /^100(?:644|755) blob /.test(meta)).map(([, path]) => path));
-      // The tree's files as the engine's targets, unless they would overflow a command line: then
-      // the whole checkout, and the engine's findings are kept on the tree's files alone.
-      const present = [...tracked].filter((path) => !QUIETING.has(path.split('/').pop()));
-      const listed = present.reduce((sum, path) => sum + path.length + 1, 0) <= 1_000_000 ? present : [];
-      const [whole, counter] = await Promise.all([
-        runContainer(semgrepArgs({ name: `cloud-ties-semgrep-${run}-whole`, target, rulesDir, targets: listed }), deadline),
-        runContainer(counterArgs({ name: `cloud-ties-counter-${run}`, target, image: policy.counter.image, command: policy.counter.command, sha: head, uid: owner.uid, gid: owner.gid }), deadline),
-      ]);
-      if (whole.timedOut || counter.timedOut) throw new DidNotFinish(`the no-drift reading was stopped at ${seconds} seconds`);
-      if (whole.code !== 0 && whole.code !== 1) throw new Error(`the engine's whole-tree reading exited ${whole.code}: ${whole.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300)}`);
-      const wholeOutput = readSemgrepOutput(whole.stdout, readiness);
-      const why = counter.code === 0 ? '' : counter.stderr.trim().split('\n').slice(-2).join(' ').slice(0, 200);
-      drift = driftItems(engineLines(wholeOutput.findings, readiness, tracked), { code: counter.code, stdout: counter.stdout, why }, wholeOutput.scanned);
-      items.push(...drift.items);
-    }
+    items.push(...judge({ findings: output.findings, table, isItem, linesOf: linesAt(change.head), baseLinesOf: linesAt(mergeBase), moves, binaries }));
+    items.push(...notRead(inputs, output.scanned));
   } catch (error) {
-    if (error instanceof DidNotFinish) items.push({ message: `the scan did not finish: ${error.message}` });
-    else items.push({ message: `the scan did not run: ${error.message}` });
-  } finally {
-    restoreAttributes();
-    rmSync(rulesDir, { recursive: true, force: true });
+    items.push({ message: `the scan did not run: ${error.message}` });
   }
-  return { items, notes, read, drift };
+  return { items, notes, read };
 }
 
 const escapeData = (text) => String(text).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
@@ -792,13 +716,25 @@ export function annotation(level, item) {
   return `::${level} ${properties}::${escapeData(item.message)}`;
 }
 
-async function main() {
-  const started = Date.now();
+function main([command, ...argv]) {
+  if (command === 'prepare') {
+    try {
+      const change = prepare(argv);
+      console.log(change.error === undefined ? `cloud-ties: prepared base ${change.base}, head ${change.head}` : `cloud-ties: could not prepare the change: ${change.error}`);
+      return 0;
+    } catch (error) {
+      console.log(`::error title=cloud-ties::${escapeData(error.message)}`);
+      return 1;
+    }
+  }
+  if (command !== 'judge') {
+    console.error('usage: guard.mjs prepare --target <checkout> --base <commit> --head <commit> --out <folder> | judge --target <checkout> --out <folder>');
+    return 2;
+  }
   const mode = cloudTiesMode(process.env.CLOUD_TIES_MODE, process.env.SECURITY_SCAN_MODE);
-  const { items, notes, read, drift } = await scan(process.argv.slice(2), process.env, started);
+  const { items, notes, read } = judgeChange(argv);
   console.log(`cloud-ties: base ${read.base ?? 'unread'}, merge base ${read.mergeBase ?? 'unread'}, head ${read.head ?? 'unread'}`);
   for (const note of [...mode.notes, ...notes]) console.log(`::notice title=cloud-ties::${escapeData(note)}`);
-  if (drift?.ran) console.log(`cloud-ties: the no-drift reading read both sides: Semgrep ${drift.engineCount} line(s), counter ${drift.counterCount} line(s)`);
   const level = mode.blocking ? 'error' : 'warning';
   for (const item of items) console.log(annotation(level, item));
   const last = `cloud-ties would block: ${items.length}`;
@@ -808,4 +744,4 @@ async function main() {
 }
 
 const invoked = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invoked) process.exitCode = await main();
+if (invoked) process.exitCode = main(process.argv.slice(2));

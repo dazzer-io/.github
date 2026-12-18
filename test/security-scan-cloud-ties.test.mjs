@@ -1,8 +1,8 @@
 // The cloud-tie guard (security-scan/cloud-ties/guard.mjs): the rules it builds from words.json,
-// the predicates it judges each engine finding by, the coverage and copy checks, the standing
-// no-drift comparison and the switch. Pure and without Docker: a finding is made here as the engine
-// reports one (rule, path, start and end line), and the git-level tests build their own repositories in
-// temporary folders. The engine itself is read by security-scan/cloud-ties/read.mjs probe.
+// the predicates it judges each engine finding by, the coverage and copy checks, prepare's folder,
+// judge's reading of the engine's answer, and the switch. Without Docker: a finding is made here as
+// the engine reports one (rule, path, start and end line), and the git-level tests build their own
+// repositories in temporary folders. The engine itself is read by security-scan/cloud-ties/read.mjs.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,9 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import {
-  SEMGREP_IMAGE, MOUNT, WORDS_PATH, POLICY_FILE, COPY_FILE,
-  checkWords, readWords, readPolicy, rulesOf, patternOf, jsRegExpOf, judgeOf, judge, engineLines,
-  readSemgrepOutput, toRead, notRead, copyItem, driftItems, cloudTiesMode, semgrepArgs, includeOf, counterArgs, readInputs, scan,
+  SEMGREP_IMAGE, MOUNT, OUT_MOUNT, OUT, WORDS_PATH, POLICY_FILE, COPY_FILE,
+  checkWords, readWords, readPolicy, rulesOf, patternOf, jsRegExpOf, judgeOf, judge,
+  readSemgrepOutput, toRead, notRead, copyItem, cloudTiesMode, engineRun, includeOf, readInputs, prepare, judgeChange,
 } from '../security-scan/cloud-ties/guard.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,9 +88,6 @@ test('a binary file holding a match is ignored', () => {
 test('an engine finding under .git/ is never kept', () => {
   const files = { '.git/logs/HEAD': 'commit: gcloud\n' };
   assert.deepEqual(itemsOf(files), [], `${NOT_PROVEN}: a finding under .git/ was kept as an item`);
-  const readiness = rulesOf(WORDS, WORDS.selections.readiness);
-  const kept = engineLines(findingsOf(readiness, { '.git/logs/HEAD': 'gcloud\n', 'a.mjs': 'gcloud\n' }), readiness, new Set(['a.mjs']));
-  assert.deepEqual(kept, [{ path: 'a.mjs', line: 1, part: 'pipeline' }], `${NOT_PROVEN}: a finding under .git/ was kept in the no-drift reading`);
 });
 
 // ---------- the rules ----------
@@ -142,6 +139,15 @@ test('words.json holds only what is true everywhere', () => {
   const words = JSON.parse(text);
   words.neverRead.push({ name: 'x', line: 'y', reason: 'r' });
   assert.throws(() => checkWords(words), /which it may not/, 'words.json took a guard-shaped never-read entry');
+});
+
+test("firebase is a sign-in word, but the user record's standing column firebase_uid is not", () => {
+  const rule = rulesOf(WORDS).find((one) => one.group === 'google-signin' && /firebase/.test(one.regex));
+  const regex = jsRegExpOf(rule.regex);
+  for (const text of ['firebase_uid', 'u.firebase_uid', 'firebaseUid', 'FIREBASE_UID', 'redeemed_firebase_uid', 'firebaseUidHash']) {
+    assert.ok(!regex.test(text), `the firebase word matched the column name ${text}`);
+  }
+  for (const text of ['firebase-admin', 'getFirebaseApp', 'firebase_token']) assert.ok(regex.test(text), `the firebase word missed ${text}`);
 });
 
 test('a copy one word off is not the copy', () => {
@@ -357,22 +363,26 @@ test('a submodule the change replaces by a file is read', (t) => {
   assert.deepEqual(itemsRead(repository, base, repository.commit(), ['vendor']), ['vendor:1 google-product pipeline'], `${PASSED}: in a file that was a submodule`);
 });
 
-// The engine reads the checkout, not the commit. A stand-in for docker matches the guard's own rules
-// over the files its --include patterns name, as they lie in the checkout.
-const STAND_IN = `#!${process.execPath}
-const fs = require('node:fs');
-const path = require('node:path');
-const args = process.argv.slice(2);
-const mounts = args.flatMap((word, at) => (args[at - 1] === '-v' ? [word.split(':')[0]] : []));
-const files = args.flatMap((word, at) => (args[at - 1] === '--include' ? [word.slice(1)] : []));
-const { rules } = JSON.parse(fs.readFileSync(path.join(mounts[1], 'rules.yml'), 'utf8'));
-const results = files.flatMap((file) => fs.readFileSync(path.join(mounts[0], file), 'utf8').split('\\n').flatMap((line, index) => rules
-  .filter((rule) => new RegExp(rule['pattern-regex'].replace('(?i)', ''), 'i').test(line))
-  .map((rule) => ({ check_id: rule.id, path: file, start: { line: index + 1 }, end: { line: index + 1 } }))));
-process.stdout.write(JSON.stringify({ results, paths: { scanned: files }, errors: [] }));
-`;
+// The engine reads the checkout, not the commit. The three steps in this process, the engine's part
+// planted: it matches the rules prepare wrote over the files its includes name, as they lie in the
+// checkout, and leaves its answer and exit code beside them.
+function threeSteps(t, dir, base, head) {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-out-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  prepare(['--target', dir, '--base', base, '--head', head, '--out', out], {});
+  if (fs.existsSync(path.join(out, OUT.includes))) {
+    const files = fs.readFileSync(path.join(out, OUT.includes), 'utf8').split('\0').filter((_, at, all) => all[at - 1] === '--include').map((word) => word.slice(1));
+    const { rules } = JSON.parse(fs.readFileSync(path.join(out, OUT.rules), 'utf8'));
+    const results = files.flatMap((file) => fs.readFileSync(path.join(dir, file), 'utf8').split('\n').flatMap((line, index) => rules
+      .filter((rule) => new RegExp(rule['pattern-regex'].replace('(?i)', ''), 'i').test(line))
+      .map((rule) => ({ check_id: rule.id, path: file, start: { line: index + 1 }, end: { line: index + 1 } }))));
+    fs.writeFileSync(path.join(out, OUT.answer), JSON.stringify({ results, paths: { scanned: files }, errors: [] }));
+    fs.writeFileSync(path.join(out, OUT.exit), '0\n');
+  }
+  return { out, items: judgeChange(['--target', dir, '--out', out]).items.map((item) => item.message.replace(/: a new tie to .*$/, '')) };
+}
 
-test("the engine reads the change's files as the commit holds them, whatever encoding its .gitattributes names", async (t) => {
+test("the engine reads the change's files as the commit holds them, whatever encoding its .gitattributes names", (t) => {
   const repository = repositoryOf(t);
   repository.write({ 'keep.txt': 'x\n' });
   const base = repository.commit();
@@ -380,20 +390,11 @@ test("the engine reads the change's files as the commit holds them, whatever enc
   repository.write({ 'deploy.mjs': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(TIE, 'utf16le')]) });
   const head = repository.commit();
   assert.equal(repository.git(['show', `${head}:deploy.mjs`]).stdout, TIE);
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
-  const before = process.env.PATH;
-  t.after(() => {
-    process.env.PATH = before;
-    fs.rmSync(bin, { recursive: true, force: true });
-  });
-  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
-  process.env.PATH = `${bin}${path.delimiter}${before}`;
-  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
-  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:1 google-product pipeline'],
+  assert.deepEqual(threeSteps(t, repository.dir, base, head).items, ['deploy.mjs:1 google-product pipeline'],
     `${PASSED}: the engine read the file in an encoding the change chose`);
 });
 
-test("no checkout the guard makes runs a filter the change's .gitattributes asks for", async (t) => {
+test("no checkout the guard makes runs a filter the change's .gitattributes asks for", (t) => {
   const repository = repositoryOf(t);
   repository.write({ 'keep.txt': 'x\n' });
   const base = repository.commit();
@@ -402,23 +403,16 @@ test("no checkout the guard makes runs a filter the change's .gitattributes asks
   // The checkout stands off the head, as a pull request's merge checkout does, so the guard's first
   // checkout writes the file. The machine's own filter leaves a mark outside the repository.
   repository.must(['checkout', '--quiet', '--detach', base]);
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
-  const before = process.env.PATH;
-  t.after(() => {
-    process.env.PATH = before;
-    fs.rmSync(bin, { recursive: true, force: true });
-  });
-  const mark = path.join(bin, 'mark');
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-mark-'));
+  t.after(() => fs.rmSync(marks, { recursive: true, force: true }));
+  const mark = path.join(marks, 'mark');
   repository.must(['config', 'filter.mark.smudge', `touch '${mark}' && cat`]);
-  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
-  process.env.PATH = `${bin}${path.delimiter}${before}`;
-  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
+  const { items } = threeSteps(t, repository.dir, base, head);
   assert.ok(!fs.existsSync(mark), `${NOT_PROVEN}: a filter the change asked for ran`);
-  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:1 google-product pipeline'],
-    `${PASSED}: the engine did not read the filtered file`);
+  assert.deepEqual(items, ['deploy.mjs:1 google-product pipeline'], `${PASSED}: the engine did not read the filtered file`);
 });
 
-test('a file git compares again under the new attributes does not stop the checkout', async (t) => {
+test('a file git compares again under the new attributes does not stop the checkout', (t) => {
   const repository = repositoryOf(t);
   repository.write({ '.gitattributes': 'deploy.mjs text eol=crlf\n', 'deploy.mjs': FILLER });
   const base = repository.commit();
@@ -431,17 +425,81 @@ test('a file git compares again under the new attributes does not stop the check
   // and with the conversion off its line ends look like an edit.
   const ahead = new Date(Date.now() + 10 * 60 * 1000);
   fs.utimesSync(file, ahead, ahead);
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-test-bin-'));
-  const before = process.env.PATH;
-  t.after(() => {
-    process.env.PATH = before;
-    fs.rmSync(bin, { recursive: true, force: true });
-  });
-  fs.writeFileSync(path.join(bin, 'docker'), STAND_IN, { mode: 0o755 });
-  process.env.PATH = `${bin}${path.delimiter}${before}`;
-  const { items } = await scan(['--target', repository.dir, '--base', base, '--head', head], {});
-  assert.deepEqual(items.map((item) => item.message.replace(/: a new tie to .*$/, '')), ['deploy.mjs:13 google-product pipeline'],
-    `${NOT_PROVEN}: a file whose line ends the checkout converted stopped the scan: ${JSON.stringify(items)}`);
+  const { items } = threeSteps(t, repository.dir, base, head);
+  assert.deepEqual(items, ['deploy.mjs:13 google-product pipeline'], `${NOT_PROVEN}: a file whose line ends the checkout converted stopped the scan: ${JSON.stringify(items)}`);
+});
+
+// ---------- prepare's folder and judge's reading of the answer ----------
+
+test('prepare writes only inside GITHUB_WORKSPACE when it is set, and records a change it cannot read for judge to say', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const sha = repository.commit();
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-workspace-'));
+  t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+  const argv = (out) => ['--target', repository.dir, '--base', sha, '--head', sha, '--out', out];
+  for (const out of [path.join(path.dirname(workspace), 'beside'), workspace, path.join(workspace, '..', 'x')]) {
+    assert.throws(() => prepare(argv(out), { GITHUB_WORKSPACE: workspace }), /lies outside GITHUB_WORKSPACE/, `prepare wrote to ${out}`);
+  }
+  const away = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-away-'));
+  t.after(() => fs.rmSync(away, { recursive: true, force: true }));
+  fs.symlinkSync(away, path.join(workspace, 'link'));
+  fs.symlinkSync(away, path.join(workspace, 'linked'));
+  for (const out of [path.join(workspace, 'link', 'x'), path.join(workspace, 'linked')]) {
+    assert.throws(() => prepare(argv(out), { GITHUB_WORKSPACE: workspace }), /lies outside GITHUB_WORKSPACE/, `prepare followed a link out at ${out}`);
+  }
+  assert.deepEqual(fs.readdirSync(away), [], 'prepare wrote outside the workspace before refusing');
+  const out = path.join(workspace, 'cloud-ties');
+  assert.deepEqual(prepare(argv(out), { GITHUB_WORKSPACE: workspace }), { base: sha, head: sha });
+  assert.deepEqual(fs.readdirSync(out).sort(), [OUT.baseline, OUT.change, OUT.rules]);
+  fs.writeFileSync(path.join(repository.dir, 'keep.txt'), 'edited\n');
+  assert.match(prepare(argv(out), { GITHUB_WORKSPACE: workspace }).error, /holds changes nothing has committed/);
+  assert.deepEqual(judgeChange(['--target', repository.dir, '--out', out]).items.map((item) => item.message),
+    ['the scan did not run: the checkout holds changes nothing has committed; the guard commits on top of it and would lose them']);
+});
+
+test("a person's own info/attributes is never overwritten", (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const sha = repository.commit();
+  const file = path.join(repository.dir, '.git', 'info', 'attributes');
+  fs.writeFileSync(file, '*.png binary\n');
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-ties-out-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  assert.match(prepare(['--target', repository.dir, '--base', sha, '--head', sha, '--out', out], {}).error, /holds attributes of its own/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '*.png binary\n');
+});
+
+test('an answer missing, empty or unreadable, or an exit code other than 0 or 1, is a scan that did not run; an old answer is never read', (t) => {
+  const repository = repositoryOf(t);
+  repository.write({ 'keep.txt': 'x\n' });
+  const base = repository.commit();
+  repository.write({ 'a.mjs': 'export const a = 1;\n' });
+  const head = repository.commit();
+  const { out, items } = threeSteps(t, repository.dir, base, head);
+  assert.deepEqual(items, []);
+  const answer = fs.readFileSync(path.join(out, OUT.answer), 'utf8');
+  const said = () => judgeChange(['--target', repository.dir, '--out', out]).items.map((item) => item.message);
+  const cases = [
+    [{ [OUT.exit]: null }, 'the engine left no exit code'],
+    [{ [OUT.exit]: '2\n' }, 'the engine exited 2'],
+    [{ [OUT.exit]: '' }, 'the engine exited '],
+    [{ [OUT.answer]: null }, "the engine's answer is missing or empty"],
+    [{ [OUT.answer]: '' }, "the engine's answer is missing or empty"],
+    [{ [OUT.answer]: '{"results": [' }, "Semgrep's output is not JSON"],
+    [{ [OUT.change]: null }, 'guard.mjs prepare left no record'],
+  ];
+  for (const [files, expected] of cases) {
+    const kept = Object.fromEntries(Object.keys(files).map((name) => [name, fs.existsSync(path.join(out, name)) ? fs.readFileSync(path.join(out, name)) : null]));
+    for (const [name, text] of Object.entries(files)) (text === null ? fs.rmSync(path.join(out, name), { force: true }) : fs.writeFileSync(path.join(out, name), text));
+    const got = said();
+    assert.ok(got.length === 1 && got[0].startsWith(`the scan did not run: ${expected}`), `${NOT_PROVEN}: ${JSON.stringify(files)} was read as ${JSON.stringify(got)}`);
+    for (const [name, text] of Object.entries(kept)) (text === null ? fs.rmSync(path.join(out, name), { force: true }) : fs.writeFileSync(path.join(out, name), text));
+  }
+  assert.deepEqual(said(), []);
+  prepare(['--target', repository.dir, '--base', base, '--head', head, '--out', out], {});
+  assert.ok(!fs.existsSync(path.join(out, OUT.answer)) && !fs.existsSync(path.join(out, OUT.exit)), `${NOT_PROVEN}: prepare left an old answer for judge`);
+  assert.ok(answer.length > 0);
 });
 
 // ---------- coverage, Semgrep's output and the policy at the base ----------
@@ -481,25 +539,6 @@ test('the policy is read at the base, so a policy the change writes is refused f
   assert.deepEqual(readInputs(git, head, head, fs.readFileSync(WORDS_PATH)).policy.guards.length, 1);
 });
 
-// ---------- the standing no-drift reading ----------
-
-test('the matchers are compared line by line, both ways, never by count', () => {
-  const engine = [{ path: 'a.mjs', line: 1, part: 'pipeline' }, { path: 'b.mjs', line: 2, part: 'aws' }];
-  const lines = (entries) => entries.map((entry) => JSON.stringify(entry)).join('\n');
-  assert.deepEqual(driftItems(engine, { code: 0, stdout: lines(engine) }).items, []);
-  assert.deepEqual(driftItems(engine, { code: 0, stdout: lines([...engine, { path: 'c.mjs', line: 3, part: 'aws' }]) }).items.map((item) => item.message),
-    ['the matchers disagree: c.mjs:3 aws (counter only)']);
-  assert.deepEqual(driftItems(engine, { code: 0, stdout: lines(engine.slice(1)) }).items.map((item) => item.message),
-    ['the matchers disagree: a.mjs:1 pipeline (Semgrep only)']);
-  assert.deepEqual(driftItems(engine, { code: 0, stdout: lines([{ path: 'a.mjs', line: 9, part: 'pipeline' }, engine[1]]) }).items.map((item) => item.message),
-    ['the matchers disagree: a.mjs:1 pipeline (Semgrep only)', 'the matchers disagree: a.mjs:9 pipeline (counter only)']);
-  assert.match(driftItems(engine, { code: 2, stdout: '' }).items[0].message, /^the counter did not run/);
-  assert.match(driftItems(engine, { code: 0, stdout: `${lines(engine)}\n{"path":"a.mjs"}` }).items[0].message, /^the counter did not run: the counter printed a malformed line/);
-  assert.deepEqual(driftItems(engine, { code: 0, stdout: lines(engine) }, new Set(['a.mjs'])).items.map((item) => item.message), ['not read: b.mjs']);
-  assert.equal(policyOf({}).counter, null, 'a policy with no counter runs no drift reading');
-  assert.throws(() => policyOf({ counter: { command: 'node c.mjs {sha}', image: 'node:24' } }), /pinned by its digest/);
-});
-
 // ---------- the switch ----------
 
 test('the mode table', () => {
@@ -517,32 +556,27 @@ test('the mode table', () => {
   assert.match(cloudTiesMode('blockign', 'blocking').notes[0], /^CLOUD_TIES_MODE is "blockign"/);
 });
 
-// ---------- the containers ----------
+// ---------- the engine's run ----------
 
-test("guard.mjs's image is the Semgrep job's, with the job's git settings beside it", () => {
+test("the engine's run: the Semgrep job's image and git settings, the rules and the answer in --out, the includes last", () => {
   const workflow = parseDocument(fs.readFileSync(WORKFLOW, 'utf8')).toJS();
   assert.equal(SEMGREP_IMAGE, workflow.jobs.semgrep.env.SEMGREP_IMAGE);
-  const args = semgrepArgs({ name: 'cloud-ties-semgrep-1', target: '/t', rulesDir: '/r', baseline: 'b'.repeat(40) });
+  const args = engineRun({ target: '/w/target', out: '/w/cloud-ties', baseline: 'b'.repeat(40), includes: ['--include', '/a.mjs'] });
   const image = args.indexOf(SEMGREP_IMAGE);
-  assert.deepEqual(args.slice(image - 10, image), ['-e', 'GIT_CONFIG_COUNT=2', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', `GIT_CONFIG_VALUE_0=${MOUNT}`,
+  assert.deepEqual(args.slice(0, image), ['run', '--rm', '-v', `/w/target:${MOUNT}`, '-v', `/w/cloud-ties:${OUT_MOUNT}`, '-w', MOUNT,
+    '-e', 'SEMGREP_SEND_METRICS=off', '-e', 'GIT_CONFIG_COUNT=2', '-e', 'GIT_CONFIG_KEY_0=safe.directory', '-e', `GIT_CONFIG_VALUE_0=${MOUNT}`,
     '-e', 'GIT_CONFIG_KEY_1=diff.renames', '-e', 'GIT_CONFIG_VALUE_1=false']);
-  assert.ok(args.includes(`/t:${MOUNT}`) && args[args.indexOf('-w') + 1] === MOUNT);
-  assert.deepEqual(args.slice(0, 4), ['run', '--rm', '--name', 'cloud-ties-semgrep-1']);
-  for (const flag of ['--max-target-bytes', '--disable-nosem', '--no-git-ignore', '--json']) assert.ok(args.includes(flag), flag);
+  assert.equal(args[args.indexOf('--config') + 1], `${OUT_MOUNT}/${OUT.rules}`);
+  assert.equal(args[args.indexOf('--output') + 1], `${OUT_MOUNT}/${OUT.answer}`);
   assert.equal(args[args.indexOf('--baseline-commit') + 1], 'b'.repeat(40));
+  for (const flag of ['--max-target-bytes', '--disable-nosem', '--no-git-ignore', '--json']) assert.ok(args.includes(flag), flag);
+  assert.deepEqual(args.slice(-2), ['--include', '/a.mjs'], `${NOT_PROVEN}: the change scan's --include patterns are not passed`);
+  assert.ok(!args.includes('--'), `${NOT_PROVEN}: the change scan names its files, so the engine reads them whatever their size`);
+  assert.deepEqual(engineRun({ target: '/t', out: '/o', baseline: 'b', name: 'n' }).slice(0, 4), ['run', '--rm', '--name', 'n']);
 });
 
 test('the change scan narrows the engine\'s walk to the changed files, never naming them', () => {
   assert.deepEqual(['src/a.mjs', 'a b.txt', 'q?.txt', 'st*r.txt', '[x].txt', 'end ', 'back\\slash.txt'].map(includeOf),
     ['/src/a.mjs', '/a\\ b.txt', '/q\\?.txt', '/st\\*r.txt', '/\\[x\\].txt', '/end\\ ', '/back?slash.txt'],
     `${NOT_PROVEN}: a changed path's --include pattern is not anchored and escaped`);
-  const args = semgrepArgs({ name: 'n', target: '/t', rulesDir: '/r', baseline: 'b'.repeat(40), includes: ['/a.mjs', '/b.mjs'] });
-  assert.deepEqual(args.slice(-4), ['--include', '/a.mjs', '--include', '/b.mjs'], `${NOT_PROVEN}: the change scan's --include patterns are not passed`);
-  assert.ok(!args.includes('--'), `${NOT_PROVEN}: the change scan names its files, so the engine reads them whatever their size`);
-});
-
-test("the counter's container: no network, no environment, the checkout read-only and nothing else", () => {
-  const args = counterArgs({ name: 'cloud-ties-counter-1', target: '/t', image: 'node@sha256:' + 'a'.repeat(64), command: 'node c.mjs --at {sha}', sha: 'f'.repeat(40), uid: 501, gid: 20 });
-  assert.deepEqual(args, ['run', '--rm', '--name', 'cloud-ties-counter-1', '--network', 'none', '--user', '501:20', '-v', `/t:${MOUNT}:ro`, '-w', MOUNT,
-    'node@sha256:' + 'a'.repeat(64), 'node', 'c.mjs', '--at', 'f'.repeat(40)]);
 });

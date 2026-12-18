@@ -8,6 +8,10 @@
     {
       "path": "test/security-scan-cloud-ties.test.mjs",
       "reason": "the guard's own test, which plants ties on purpose"
+    },
+    {
+      "path": "test/security-scan-cloud-ties-workflow.test.mjs",
+      "reason": "the guard's job's own test, which plants ties on purpose"
     }
   ]
 }

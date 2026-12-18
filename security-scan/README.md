@@ -158,8 +158,25 @@ command or region) outside that cloud's place. Semgrep's open-source engine, the
 `semgrep` pins, matches the words against the merge base, so a tie already there is not the change's.
 A line that is a comment alone is not a tie. Firebase sign-in is kept on every cloud, so its words
 pass inside any cloud's place. A tie in a moved file passes only when it already stood outside its
-place in the old one. Three more things count as an item: a changed text file the engine did not
-read, a scan that could not run, and one that did not finish.
+place in the old one. Two more things count as an item: a changed text file the engine did not
+read, and a scan that did not run.
+
+**The three steps.** The job runs them as the job `semgrep` runs its own, since Docker on our
+machines runs beside the job and sees only its work folder, `$GITHUB_WORKSPACE`:
+
+1. `guard.mjs prepare --target target --base … --head … --out "$GITHUB_WORKSPACE/cloud-ties"`
+   reads the change through git, checks the head out as the commit holds it, and writes into
+   `--out` the rules, the files to read and the commit to compare with. `--out` must lie inside
+   `GITHUB_WORKSPACE` when that is set, and nothing is written under the machine's temp folder.
+2. One `docker run` of the job's pinned Semgrep image, mounting only `$GITHUB_WORKSPACE/target` and
+   `$GITHUB_WORKSPACE/cloud-ties`, writes Semgrep's answer and its exit code into the second. Its
+   arguments are `engineRun` in `guard.mjs`, which the job's test holds the step to. The step has a
+   time limit of its own, below the job's: a step that runs out only fails the job, which is
+   forgiven while the check reports only, where a job that runs out cancels the whole run.
+3. `guard.mjs judge --target target --out "$GITHUB_WORKSPACE/cloud-ties"` says each item and passes
+   or fails by the switch. It runs even when the engine's step ran out of time. An answer missing,
+   empty or unreadable, or an exit code other than 0 or 1, is a scan that did not run, never a clean
+   one.
 
 **The places.** The same in every repository, held in `words.json`:
 
@@ -187,14 +204,9 @@ to the words, the `readiness` selection such a tool counts among them, is two pu
 here, then one in each repository holding a copy, since neither can change the other's file. Between
 the two, every change in that repository carries the item, so the second follows at once.
 
-**The standing no-drift reading.** A repository that counts the `readiness` words with its own
-counter declares it in its policy as `counter`: a `command` that starts with `node` and holds `{sha}`,
-and an `image` pinned by its digest. On every change there, Semgrep reads the `readiness` words over
-the whole tree at the head, and the counter runs in that image with no network and the checkout
-read-only, printing one JSON line for each tie (`{"path": …, "line": …, "part": …}`). The two are
-compared line by line, by path, line and part, both ways: a tie only one side saw is an item, and so
-is a counter that did not run. The policy is read at the base, so a change cannot switch its own
-reading off.
+**The no-drift reading moved to dazzer.** The line-by-line comparison of Semgrep's matches with
+dazzer's own counter of the `readiness` words is made in dazzer's own checks, where the counter
+lives, over the same word list; this job runs no counter, and a policy here names none.
 
 **The switch.** The organisation variable `CLOUD_TIES_MODE` is read on every run, beside
 `SECURITY_SCAN_MODE`.
@@ -212,8 +224,8 @@ checkout, say) does not fail the run. GitHub's expressions compare without case 
 the run. The accepted list has no say here, and neither does the final job `security-scan`:
 `decide.mjs` reads that list from the change's own head, so a change could accept its own tie.
 
-**Where the count is read.** The last line the guard prints in the job's log, and the job's summary on
-the run's page, read `cloud-ties would block: N`. Each item is an annotation on its file and line of
+**Where the count is read.** The last line `guard.mjs judge` prints in the job's log, and the job's
+summary on the run's page, read `cloud-ties would block: N`. Each item is an annotation on its file and line of
 the pull request, and the first line it prints names the base, merge base and head it read.
 
 ## The mode
@@ -347,14 +359,16 @@ that accepts a finding is not blocked by it:
 - `security-scan/person-tokens.mjs`: the person-token check the job `person-tokens` runs
   (`scan --target <checkout> --base <commit> --head <commit>`); it writes the uses it found, with
   whether each is allowed, as JSON for the final job. Pure functions, exported for the tests.
-- `security-scan/cloud-ties/`: the cloud-tie guard the job `cloud-ties` runs (`guard.mjs`), the words
-  it reads (`words.json`) and the driver that proves it against the real engine (`read.mjs`).
+- `security-scan/cloud-ties/`: the cloud-tie guard the job `cloud-ties` runs (`guard.mjs prepare`
+  and `judge`), the words it reads (`words.json`) and the driver that runs the same three steps
+  against the real engine (`read.mjs probe` and `plant`).
 - `security-scan/outside-job.mjs`: holds that a change adding one job to the workflow changes nothing
   else of it (`--job <key> --after <key> --base <ref>`, run from the repository's top over its last
   commit). The proof of such a change runs it; the workflow does not.
 - `test/security-scan-cloud-ties.test.mjs` and `test/security-scan-cloud-ties-workflow.test.mjs`: the
-  guard's rules and predicates with no Docker; and the job itself, its switch as GitHub reads it, and
-  `outside-job.mjs` over changes planted in a temporary git repository.
+  guard's rules and predicates with no Docker; and the job itself, every folder it hands Docker, its
+  three steps run with a stand-in for docker, its switch as GitHub reads it, and `outside-job.mjs`
+  over changes planted in a temporary git repository.
 - `test/security-scan-person-tokens.test.mjs`: the check over workflow texts written in the test,
   and the job's own step run in a temporary git repository whose base branch moves on after the
   change is cut.

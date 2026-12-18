@@ -12,8 +12,8 @@
 // .github/cloud-ties.json, read at the base commit so a change never lets itself in.
 //
 // Three steps, the guard running the first and the last. The engine's container is started by the
-// workflow step between them, never here: on our machines the container engine runs beside the job
-// and sees only the job's work folder, so every folder it is handed lies there.
+// workflow step between them, never here: a runner's container engine may run in a container of its
+// own that shares only GITHUB_WORKSPACE with the job, so every folder it is handed lies there.
 //
 //   guard.mjs prepare --target <checkout> --base <commit> --head <commit> --out <folder>
 //       reads the change through git, checks the head out as the commit holds it (whatever the
@@ -589,7 +589,7 @@ const within = (root, path) => {
 };
 
 // --out, made if missing: inside GITHUB_WORKSPACE when that is set, where it really lies, since the
-// container engine beside the job sees no other folder. Its parent is read first, so nothing is
+// runner's container engine may see no other folder. Its parent is read first, so nothing is
 // made outside.
 export function outOf(argv, workspace) {
   const named = option(argv, 'out');

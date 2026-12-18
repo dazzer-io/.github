@@ -451,8 +451,8 @@ jobs:
     # advisory, or with SECURITY_SCAN_MODE at advisory, the guard passes whatever it finds, and
     # continue-on-error lets the run pass if the job itself fails.
     # Three steps, as the semgrep job's: the guard prepares the change, one docker run reads it, and
-    # the guard judges the answer. Docker runs beside the job on our machines and sees only the work
-    # folder, so every folder handed to it lies in $GITHUB_WORKSPACE.
+    # the guard judges the answer. A runner's Docker daemon may run in a container of its own that
+    # shares only $GITHUB_WORKSPACE with the job, so every folder handed to it lies there.
     # The engine's step has a limit of its own, below the job's, because a job ended by its own limit
     # cancels the whole run whatever continue-on-error says, while a step ended by its own only fails
     # the job; the judge still runs then, and says the scan did not run.

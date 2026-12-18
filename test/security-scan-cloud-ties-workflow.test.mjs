@@ -48,7 +48,7 @@ function stepTexts(job) {
 
 // ---------- what Docker is handed ----------
 
-// Docker runs beside the job on our machines and shares only the work folder with it, so a folder
+// A runner's Docker daemon may run in a container of its own sharing only $GITHUB_WORKSPACE, so a folder
 // handed to a container from anywhere else reaches Semgrep empty, and the scan never runs.
 const OUTSIDE_WORKSPACE = 'names a folder outside the workspace';
 const GUARD_PATH = path.join(ROOT, 'security-scan', 'cloud-ties', 'guard.mjs');

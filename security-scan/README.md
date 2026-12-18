@@ -161,8 +161,8 @@ pass inside any cloud's place. A tie in a moved file passes only when it already
 place in the old one. Two more things count as an item: a changed text file the engine did not
 read, and a scan that did not run.
 
-**The three steps.** The job runs them as the job `semgrep` runs its own, since Docker on our
-machines runs beside the job and sees only its work folder, `$GITHUB_WORKSPACE`:
+**The three steps.** The job runs them as the job `semgrep` runs its own, since a runner's Docker
+daemon may run in a container of its own that shares only `$GITHUB_WORKSPACE` with the job:
 
 1. `guard.mjs prepare --target target --base … --head … --out "$GITHUB_WORKSPACE/cloud-ties"`
    reads the change through git, checks the head out as the commit holds it, and writes into

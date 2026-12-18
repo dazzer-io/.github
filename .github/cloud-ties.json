@@ -1,0 +1,17 @@
+{
+  "about": "dazzer-io/.github's own cloud-tie policy, read by security-scan/cloud-ties/guard.mjs at the base commit of each change. The guard's own files name every cloud word on purpose; nothing else here is excepted.",
+  "neverRead": [
+    {
+      "prefix": "security-scan/cloud-ties/",
+      "reason": "the guard itself: its word list holds every word, and its code and readings driver plant ties to prove it"
+    },
+    {
+      "path": "test/security-scan-cloud-ties.test.mjs",
+      "reason": "the guard's own test, which plants ties on purpose"
+    },
+    {
+      "path": "test/security-scan-cloud-ties-workflow.test.mjs",
+      "reason": "the guard's job's own test, which plants ties on purpose"
+    }
+  ]
+}

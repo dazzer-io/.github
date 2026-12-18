@@ -7,9 +7,11 @@
     {"glob": "leak-check/*.mjs", "report": "lcov", "runner": "node --test"},
     {"glob": "scorecard-gate/*.mjs", "report": "lcov", "runner": "node --test"},
     {"glob": "scripts/*.mjs", "report": "lcov", "runner": "node --test"},
-    {"glob": "security-scan/*.mjs", "report": "lcov", "runner": "node --test"}
+    {"glob": "security-scan/*.mjs", "report": "lcov", "runner": "node --test"},
+    {"glob": "security-scan/cloud-ties/*.mjs", "report": "lcov", "runner": "node --test"}
   ],
   "outside": [
-    {"glob": "scripts/actionlint.mjs", "reason": "the lint step of decide-tests runs it on every pull request; it downloads actionlint, so no test runs it"}
+    {"glob": "scripts/actionlint.mjs", "reason": "the lint step of decide-tests runs it on every pull request; it downloads actionlint, so no test runs it"},
+    {"glob": "security-scan/cloud-ties/read.mjs", "reason": "the cloud-tie guard's proof runs it (read.mjs probe and plant); every reading runs the job's three steps with the pinned Semgrep image through Docker over built repositories and real clones, which the CI test runners do not have, and it starts its reading when loaded, so no test imports it; guard.mjs, the code it drives, is covered by test/security-scan-cloud-ties.test.mjs and test/security-scan-cloud-ties-workflow.test.mjs"}
   ]
 }

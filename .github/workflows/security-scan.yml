@@ -440,6 +440,95 @@ jobs:
           path: scan/
           if-no-files-found: error
 
+  cloud-ties:
+    # Refuses a new tie to one cloud outside that cloud's own place (security-scan/README.md, "Cloud
+    # ties"). It runs on the native branch too, as person-tokens does: the job semgrep, which is
+    # skipped there, reads other rules.
+    # It stays outside decide.mjs and the final job: decide.mjs reads its accepted list from the
+    # change's own head, so a change could accept its own tie. This check reads what a repository
+    # lets stand from the base commit.
+    # So it reports itself, and it reports only until CLOUD_TIES_MODE reads blocking: unset or
+    # advisory, or with SECURITY_SCAN_MODE at advisory, the guard passes whatever it finds, and
+    # continue-on-error lets the run pass if the job itself fails.
+    # Three steps, as the semgrep job's: the guard prepares the change, one docker run reads it, and
+    # the guard judges the answer. A runner's Docker daemon may run in a container of its own that
+    # shares only $GITHUB_WORKSPACE with the job, so every folder handed to it lies there.
+    # The engine's step has a limit of its own, below the job's, because a job ended by its own limit
+    # cancels the whole run whatever continue-on-error says, while a step ended by its own only fails
+    # the job; the judge still runs then, and says the scan did not run.
+    name: Cloud ties (Semgrep)
+    runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    continue-on-error: ${{ vars.CLOUD_TIES_MODE == '' || vars.CLOUD_TIES_MODE == 'advisory' || vars.SECURITY_SCAN_MODE == 'advisory' }}
+    env:
+      # The semgrep job's own image, by version and image checksum.
+      SEMGREP_IMAGE: semgrep/semgrep:1.182.0@sha256:4a34048c04fef049f71665047f074cffb00cc3d89482f965a5cd151d589237af
+    steps:
+      - name: Name this workflow's own repository and commit
+        id: source
+        env:
+          SOURCE_REPO: ${{ job.workflow_repository }}
+          SOURCE_SHA: ${{ job.workflow_sha }}
+        run: |
+          if [ -z "$SOURCE_REPO" ] || [ -z "$SOURCE_SHA" ]; then
+            echo "::error title=security-scan::the contexts job.workflow_repository and job.workflow_sha must both be set, so the check's source is known"
+            exit 1
+          fi
+          echo "repo=$SOURCE_REPO" >> "$GITHUB_OUTPUT"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the check at that commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.source.outputs.repo }}
+          ref: ${{ steps.source.outputs.sha }}
+          token: ${{ github.token }}
+          path: .security-scan-source
+          sparse-checkout: security-scan
+          persist-credentials: false
+
+      - name: Fetch the change with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prepare the change for the engine
+        run: node .security-scan-source/security-scan/cloud-ties/guard.mjs prepare --target target --base "$BASE_SHA" --head "$HEAD_SHA" --out "$GITHUB_WORKSPACE/cloud-ties"
+
+      - name: Read the change's new lines for a tie to one cloud
+        # The arguments are guard.mjs's engineRun, as the workflow test holds. With no includes file
+        # there is no text file to read, and the engine is not started.
+        timeout-minutes: 12
+        run: |
+          set +e
+          if [ -f "$GITHUB_WORKSPACE/cloud-ties/includes" ]; then
+            includes=()
+            while IFS= read -r -d '' word; do includes+=("$word"); done < "$GITHUB_WORKSPACE/cloud-ties/includes"
+            docker run --rm \
+              -v "$GITHUB_WORKSPACE/target:/src" -v "$GITHUB_WORKSPACE/cloud-ties:/out" -w /src \
+              -e SEMGREP_SEND_METRICS=off \
+              -e GIT_CONFIG_COUNT=2 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+              -e GIT_CONFIG_KEY_1=diff.renames -e GIT_CONFIG_VALUE_1=false \
+              "$SEMGREP_IMAGE" \
+              semgrep scan --config /out/rules.yml --baseline-commit "$(cat "$GITHUB_WORKSPACE/cloud-ties/baseline")" \
+                --max-target-bytes 0 --disable-nosem --no-git-ignore --metrics off \
+                --json --output /out/semgrep.out \
+                "${includes[@]}"
+            echo "$?" > "$GITHUB_WORKSPACE/cloud-ties/semgrep.exit"
+          fi
+          exit 0
+
+      - name: Judge the answer
+        if: ${{ !cancelled() }}
+        env:
+          CLOUD_TIES_MODE: ${{ vars.CLOUD_TIES_MODE }}
+          SECURITY_SCAN_MODE: ${{ vars.SECURITY_SCAN_MODE }}
+        run: node .security-scan-source/security-scan/cloud-ties/guard.mjs judge --target target --out "$GITHUB_WORKSPACE/cloud-ties"
+
   security-scan:
     name: security-scan
     needs: [plan, dependency-review, osv-scanner, gitleaks, semgrep, person-tokens]

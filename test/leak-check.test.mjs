@@ -514,6 +514,22 @@ test('known.json accepts a history finding by commit and path alone', () => {
   assertNoInvented(`${r.out}${other.out}`);
 });
 
+test('known.json accepts a history finding in a folder named after a private name by its printed path, which never repeats the name', () => {
+  const folder = ['mira', 'quell'].join('-');
+  const dir = repoOf({ 'README.md': 'A public readme.\n', [`${folder}/work.json`]: WORK_LIST });
+  const commit = git(dir, 'rev-parse', 'HEAD');
+  git(dir, 'rm', '-r', '-q', folder);
+  commitAll(dir, 'remove');
+  const r = scanHistory(dir, { findings: [{ commit: commit.slice(0, 12), path: '[hidden]/work.json' }] });
+  assert.equal(r.status, 0, `a history finding accepted by its printed path was refused: ${r.out}`);
+  assert.match(r.out, /^known in history: commit [0-9a-f]{40}, \[hidden\]\/work\.json:\d+ /m, `the accepted history finding is not listed as known: ${r.out}`);
+  const other = scanHistory(dir, { findings: [{ commit: commit.slice(0, 12), path: '[hidden]/other.json' }] });
+  assert.equal(other.status, 1, `${NOT_REFUSED}: a printed path for another file accepted the finding: ${other.out}`);
+  const plain = scanHistory(dir, { findings: [{ commit: commit.slice(0, 12), path: 'elsewhere/[hidden].json' }] });
+  assert.equal(plain.status, 1, `${NOT_REFUSED}: a hidden path that does not match accepted the finding: ${plain.out}`);
+  assertNoInvented(`${r.out}${other.out}${plain.out}`);
+});
+
 test('a shallow clone refuses the history reading, naming fetch-depth 0', () => {
   const origin = repoOf({ 'a.md': 'one\n' });
   fs.writeFileSync(path.join(origin, 'a.md'), 'two\n');

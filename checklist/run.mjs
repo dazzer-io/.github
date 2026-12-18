@@ -620,12 +620,14 @@ const READERS = {
     ...leakCheck(),
   ],
   // Every blob reachable from any ref, a merge's own resolution included; commit messages, author
-  // fields and tag messages are not read.
+  // fields and tag messages are not read. A lock file is skipped here as in the files above: the
+  // package manager writes it, and npm writes GitHub's ssh address into it for every GitHub-hosted
+  // dependency. The leak check still reads lock files, history included.
   'no-personal-data-in-history': () => {
     let blobs;
     try { blobs = readHistory(ROOT); } catch (e) { return [e.message === SHALLOW ? SHALLOW : 'the history could not be read', ...leakCheck()]; }
     return [
-      ...blobs.flatMap((b) => (b.texts ? matchTexts(personal, b.texts, b.path).map((f) => `${holds(f)} (commit ${commitOf(ROOT, b.blob) ?? 'unknown'})`) : [`${b.path}: git could not give its blob`])),
+      ...blobs.filter((b) => !LOCK.test(b.path)).flatMap((b) => (b.texts ? matchTexts(personal, b.texts, b.path).map((f) => `${holds(f)} (commit ${commitOf(ROOT, b.blob) ?? 'unknown'})`) : [`${b.path}: git could not give its blob`])),
       ...leakCheck(),
     ];
   },

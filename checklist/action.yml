@@ -31,7 +31,8 @@
 # .github/checklist-waiting.json waits only as far as checklist/waiting.json here authorises it.
 # CL5 and CL6 read what the caller's test runners reported, the JUnit and LCOV files in the reports
 # folder and every folder beneath it, so the caller runs its tests first; which files are tests and
-# runtime files, and which runner runs each, the caller says in its .github/checklist-inventory.json.
+# runtime files, and which runner runs each, the caller says in its .github/checklist-inventory.json,
+# beside the records of past runs CL2 skips, each with why.
 name: Checklist
 description: Reads a repository against the public repository checklist and fails on a required item that fails.
 inputs:
@@ -48,7 +49,7 @@ inputs:
     required: false
     default: ''
   inventory:
-    description: The caller's inventory of test files, runtime files and held-out files. Empty reads .github/checklist-inventory.json in the checkout.
+    description: The caller's inventory of test files, runtime files, held-out files and records of past runs. Empty reads .github/checklist-inventory.json in the checkout.
     required: false
     default: ''
   mode:

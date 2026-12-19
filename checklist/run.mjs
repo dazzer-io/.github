@@ -46,8 +46,14 @@
 // file in --reports and every folder beneath it, so each runner writes its own folder. Which files
 // are tests, which are runtime files and which runner runs each, and which code files are held out
 // and why, the checked repository says in --inventory, by default its .github/checklist-inventory.json:
-// { tests: [glob], runtime: [{ glob, report: "lcov" or null, runner }], outside: [{ glob, reason }] }.
-// The checklist keeps no layout of its own.
+// { tests: [glob], runtime: [{ glob, report: "lcov" or null, runner }], outside: [{ glob, reason }],
+//   records: [{ glob, reason }] }. The checklist keeps no layout of its own.
+//
+// CL2 skips, noting why, the records of past runs the inventory declares under records, optional:
+// files whose lines are past runs, each bound to the version it tested, whose old versions are
+// history, never where the version is set. An entry with no reason, or one taking in the version
+// source, a manifest, a per-tool file, a file the generator writes or a file of a shipped plugin
+// bundle, fails CL2, and while any entry is wrong no file is skipped.
 //
 // The kind is read from the checkout when --kind is empty: a profile/README.md makes it the
 // organisation's home, a plugins/ or .claude-plugin folder a plugin.
@@ -244,6 +250,39 @@ const inventory = () => {
       ? [] : [`${INVENTORY_NAME} gives an outside list that is not { glob, reason }`]),
   ];
   return (inventoryRead = problems.length ? { problems } : { inv: { ...inv, outside: inv.outside ?? [] }, problems: [] });
+};
+// The records of past runs CL2 skips: the inventory's records, [{ glob, reason }], each a file whose
+// lines are past runs, each bound to the version it tested, so its old versions are history. An
+// entry needs its reason, and takes in no file where a version is set or that ships: the version
+// source, a manifest, a per-tool file, a file the generator writes (one its --check names once the
+// file changes or once the version moves) or a file of a shipped plugin bundle. While any entry is
+// wrong, nothing is skipped.
+const pastRuns = (item, src, moved) => {
+  const records = inventory().inv?.records;
+  if (records === undefined) return { skipped: new Set(), wrong: [] };
+  const nothing = 'while a records entry is wrong, no file is skipped as a record of past runs';
+  if (!Array.isArray(records) || !records.every((r) => isMap(r) && typeof r.glob === 'string' && r.glob)) {
+    return { skipped: new Set(), wrong: [`${INVENTORY_NAME} gives a records list that is not [{ glob, reason }]`, nothing] };
+  }
+  const takes = new Map(records.map((r) => [r, files.filter((f) => globRe(r.glob).test(f))]));
+  const declared = [...new Set([...takes.values()].flat())];
+  const touched = declared.length ? generatorCheck((dir) => { for (const f of declared) appendFileSync(join(dir, f), '\n'); }) : '';
+  const perTool = items.find((i) => i.id === 'CL1')?.perTool ?? [];
+  const bundles = files.filter((f) => /(^|\/)\.claude-plugin\/plugin\.json$/.test(f)).map((f) => f.replace(/\.claude-plugin\/plugin\.json$/, ''));
+  const never = (f) => {
+    if (f === src) return 'the version source';
+    if (MANIFEST.test(f)) return 'a manifest';
+    if (perTool.some((p) => new RegExp(p).test(f)) || named(moved, f) || named(touched ?? '', f)) return `a file ${GENERATOR} writes`;
+    const bundle = bundles.find((b) => f.startsWith(b));
+    return bundle === undefined ? null : `a file of the shipped plugin bundle ${bundle || './'}`;
+  };
+  const wrong = records.flatMap((r) => [
+    ...(typeof r.reason === 'string' && r.reason.trim() ? [] : [`${INVENTORY_NAME} declares ${r.glob} a record of past runs with no reason`]),
+    ...takes.get(r).filter(never).map((f) => `${INVENTORY_NAME} declares ${r.glob} a record of past runs, but it takes in ${f}, ${never(f)}, and that is never a record`),
+  ]);
+  if (wrong.length) return { skipped: new Set(), wrong: [...wrong, nothing] };
+  for (const r of records) note(item.id, `a record of past runs, not read for the version: ${r.glob}: ${r.reason}`);
+  return { skipped: new Set(declared), wrong: [] };
 };
 // The runners' reports: every JUnit and LCOV file in --reports and every folder beneath it, each
 // reported path read against the checkout as given and as the disk resolves it.
@@ -456,7 +495,10 @@ const READERS = {
       ...generatorGate(),
     ];
   },
-  // The version moved up one patch in its source must be named in every other file carrying it.
+  // The version moved up one patch in its source must be named in every other file carrying it. A
+  // record of past runs, each line a run bound to the version it tested, carries old versions as
+  // history, never as where the version is set: the inventory's records list declares each, with
+  // why, and those files are skipped here, noted with the reason.
   'one-version': (kinds, item) => {
     const src = item.versionSource;
     let old;
@@ -464,14 +506,15 @@ const READERS = {
     if (typeof old !== 'string' || !/^\d+\.\d+\.\d+$/.test(old)) return [`${src} holds no version`];
     const next = old.replace(/\d+$/, (n) => String(Number(n) + 1));
     const carries = new RegExp(`(?<![\\d.])${esc(old)}(?!\\d|\\.\\d)`);
-    const carriers = files.filter((f) => f !== src && !/(^|\/)package(-lock)?\.json$/.test(f)).flatMap((f) => {
+    const out = generatorCheck((dir) => writeFileSync(join(dir, src), read(src).replace(new RegExp(`("version"\\s*:\\s*")${esc(old)}"`), `$1${next}"`)));
+    if (out === null) return [`${GENERATOR} is absent`];
+    const { skipped, wrong } = pastRuns(item, src, out);
+    const carriers = files.filter((f) => f !== src && !/(^|\/)package(-lock)?\.json$/.test(f) && !skipped.has(f)).flatMap((f) => {
       const b = readFileSync(join(ROOT, f));
       const n = b.includes(0) ? -1 : b.toString('utf8').split('\n').findIndex((l) => carries.test(l));
       return n === -1 ? [] : [{ f, n: n + 1 }];
     });
-    const out = generatorCheck((dir) => writeFileSync(join(dir, src), read(src).replace(new RegExp(`("version"\\s*:\\s*")${esc(old)}"`), `$1${next}"`)));
-    if (out === null) return [`${GENERATOR} is absent`];
-    return carriers.filter(({ f }) => !named(out, f)).map(({ f, n }) => `${f}:${n} carries the version ${old}, and ${GENERATOR} --check does not name it once ${src} moves to ${next}`);
+    return [...wrong, ...carriers.filter(({ f }) => !named(out, f)).map(({ f, n }) => `${f}:${n} carries the version ${old}, and ${GENERATOR} --check does not name it once ${src} moves to ${next}`)];
   },
   'install-guides': () => eachGuide((tool, f, g, m) => [
     ...['Install', 'Sign in', 'Update', 'Remove'].filter((h) => sectionOf(g, h) === null).map((h) => `${f} has no "## ${h}" section`),

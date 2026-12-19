@@ -515,6 +515,101 @@ test('CL5 and CL6 read the runners\' reports: a skipped or unreported test and a
   assert.equal(bare.code, 1, `${FAILS}: an undeclared unknown CL6 passed the run:\n${bare.out}`);
 });
 
+// CL2 and a record of past runs: a file each of whose lines is a past run, bound to the version it
+// tested, carries old versions as history, never as where the version is set. The inventory may
+// declare such files under records, each with why, and CL2 then skips them, noting the reason. An
+// entry with no reason, or one taking in the version source, a manifest, a file the generator
+// writes or a file of a shipped plugin bundle, fails CL2, and while any entry is wrong nothing is
+// skipped.
+const PAST = 'history/runs.jsonl';
+const RECORD = { glob: 'history/*.jsonl', reason: 'each line is a past run of the invented test, bound to the version it tested' };
+const pastRun = (root) => write(root, PAST, '{"version":"1.0.0","passed":true}\n');
+const declare = (root, records) => write(root, '.github/checklist-inventory.json', JSON.stringify({ ...INVENTORY, records }));
+const cl2 = (out) => out.split(/\n(?=\S)/).find((b) => /^\S+ +CL2\b/.test(b)) ?? '';
+const carried = /^ +history\/runs\.jsonl:1 carries the version 1\.0\.0/m;
+
+test('a record of past runs the inventory does not declare still fails CL2', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  pastRun(root);
+  for (const records of [undefined, [{ glob: 'elsewhere/*.jsonl', reason: 'an invented record of other runs' }]]) {
+    if (records) declare(root, records);
+    const { code, out } = run(root);
+    assert.match(cl2(out), /^fail +CL2:/, `${FAILS}: an undeclared record of past runs passes CL2 (records ${JSON.stringify(records)})\n${out}`);
+    assert.match(cl2(out), carried, `${FAILS}: CL2 does not name the undeclared record (records ${JSON.stringify(records)})\n${out}`);
+    assert.equal(code, 1, `${FAILS}: an undeclared record of past runs exited ${code}\n${out}`);
+  }
+});
+
+test('a record of past runs declared with its reason passes CL2, noted with why', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  pastRun(root);
+  declare(root, [RECORD]);
+  const { code, out } = run(root);
+  assert.match(cl2(out), /^pass +CL2:/, `a declared record of past runs fails CL2:\n${out}`);
+  assert.match(cl2(out), /^ +note: a record of past runs, not read for the version: history\/\*\.jsonl: each line is a past run of the invented test, bound to the version it tested$/m, `CL2 does not note the declared record with its reason:\n${out}`);
+  assert.equal(code, 0, `a declared record of past runs failed the run:\n${out}`);
+});
+
+test('the version source, a manifest, a file the generator writes or a shipped file declared a record fails CL2, and nothing is skipped', (t) => {
+  const cases = [
+    ['source/manifest.json', 'the version source', () => {}],
+    ['.claude-plugin/marketplace.json', 'a manifest', () => {}],
+    ['notes/released.txt', 'a file scripts/generate.mjs writes', (root) => {
+      const source = { ...SOURCE, files: { ...SOURCE.files, 'notes/released.txt': 'Released {version}\n' } };
+      write(root, 'source/manifest.json', `${JSON.stringify(source, null, 2)}\n`);
+      write(root, 'notes/released.txt', 'Released 1.0.0\n');
+    }],
+    ['plugins/lanternfold/history.jsonl', 'a file of the shipped plugin bundle plugins/lanternfold/', (root) => write(root, 'plugins/lanternfold/history.jsonl', '{"version":"1.0.0"}\n')],
+  ];
+  for (const [f, what, plant] of cases) {
+    const root = plugin();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    plant(root);
+    pastRun(root);
+    declare(root, [RECORD, { glob: f, reason: 'an invented reason' }]);
+    const { code, out } = run(root);
+    assert.match(cl2(out), /^fail +CL2:/, `${FAILS}: ${what} declared a record of past runs passes CL2\n${out}`);
+    assert.ok(cl2(out).includes(`declares ${f} a record of past runs, but it takes in ${f}, ${what}, and that is never a record`), `${FAILS}: CL2 does not refuse ${what} declared a record\n${out}`);
+    assert.match(cl2(out), carried, `${FAILS}: with ${what} declared a record, the rightly declared record is still skipped\n${out}`);
+    assert.equal(code, 1, `${FAILS}: ${what} declared a record exited ${code}\n${out}`);
+  }
+});
+
+test('a record of past runs declared with no reason fails CL2', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  pastRun(root);
+  for (const reason of [undefined, '  ']) {
+    declare(root, [{ glob: RECORD.glob, reason }]);
+    const { code, out } = run(root);
+    assert.match(cl2(out), /^fail +CL2:/, `${FAILS}: a record declared with reason ${JSON.stringify(reason)} passes CL2\n${out}`);
+    assert.match(cl2(out), /declares history\/\*\.jsonl a record of past runs with no reason/, `${FAILS}: CL2 does not refuse a record declared with reason ${JSON.stringify(reason)}\n${out}`);
+    assert.match(cl2(out), carried, `${FAILS}: a record declared with reason ${JSON.stringify(reason)} is skipped\n${out}`);
+    assert.equal(code, 1, `${FAILS}: a record declared with reason ${JSON.stringify(reason)} exited ${code}\n${out}`);
+  }
+});
+
+test('one wrong records entry, or a records list of the wrong shape, means no record is skipped', (t) => {
+  const root = plugin();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  pastRun(root);
+  for (const [records, why] of [
+    [[RECORD, { glob: 'old/*.jsonl' }], /declares old\/\*\.jsonl a record of past runs with no reason/],
+    [[RECORD, { reason: 'an invented reason with no glob' }], /gives a records list that is not \[\{ glob, reason \}\]/],
+    [{ glob: RECORD.glob, reason: RECORD.reason }, /gives a records list that is not \[\{ glob, reason \}\]/],
+  ]) {
+    declare(root, records);
+    const { code, out } = run(root);
+    assert.match(cl2(out), /^fail +CL2:/, `${FAILS}: with records ${JSON.stringify(records)} CL2 passes\n${out}`);
+    assert.match(cl2(out), why, `${FAILS}: CL2 does not say what is wrong with records ${JSON.stringify(records)}\n${out}`);
+    assert.match(cl2(out), carried, `${FAILS}: with records ${JSON.stringify(records)} the rightly declared record is still skipped\n${out}`);
+    assert.match(cl2(out), /while a records entry is wrong, no file is skipped as a record of past runs/, `CL2 does not say nothing is skipped (records ${JSON.stringify(records)})\n${out}`);
+    assert.equal(code, 1, `${FAILS}: with records ${JSON.stringify(records)} the run exited ${code}\n${out}`);
+  }
+});
+
 // The six items the server builds are read from its own results, never excused: each stays later,
 // waiting on its named result, until a result: reader (one that reads that result and prints
 // unknown when it is missing or stale) is written for it. waitsOn names the result alone; which

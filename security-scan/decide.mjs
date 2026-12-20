@@ -287,17 +287,34 @@ function osvFindings(name, output) {
   return { findings };
 }
 
-// The files the change deletes, renames counted as deletions: the output of
-// git diff --name-only -z --no-renames --diff-filter=D <base> HEAD, and git's exit code.
-// Each lockfile among them is one finding: high, runtime, new, accepted only through the
-// accepted list as lockfile-removed:<path>, so a change that retires a lockfile on purpose
-// says so in a reviewed record.
+// The files the change deletes or renames: the output of
+// git diff --name-status -z -M --diff-filter=DR <base> HEAD, and git's exit code. A deletion
+// reads D, then its path; a rename reads R and a similarity, then the old path and the new.
+// Each lockfile deleted, or renamed to anything but a file of its own name, is one finding:
+// high, runtime, new, accepted only through the accepted list as lockfile-removed:<path>, so a
+// change that retires a lockfile on purpose says so in a reviewed record. A lockfile moved to
+// another folder under its own name is not one: osv-scanner reads every folder at the change,
+// so its dependencies are still scanned there. A move that also rewrites most of the file is
+// not seen as a rename by git, so it reads as a deletion and still blocks.
 export function readRemovedLockfiles(output) {
   const name = 'osv-scanner (removed lockfiles)';
   if (!output) return { error: `${name} wrote no output` };
   const exit = String(output.exit ?? '').trim();
   if (exit !== '0') return { error: `${name}: git diff ended with exit ${exit || 'unknown'}, so the lockfiles the change removes are unknown` };
-  const files = String(output.text ?? '').split('\0').filter((f) => f !== '');
+  const parts = String(output.text ?? '').split('\0');
+  if (parts.at(-1) === '') parts.pop();
+  const files = [];
+  for (let i = 0; i < parts.length;) {
+    const status = parts[i];
+    if (status === 'D' && i + 1 < parts.length) { files.push(parts[i + 1]); i += 2; continue; }
+    if (/^R\d*$/.test(status) && i + 2 < parts.length) {
+      const [from, to] = [parts[i + 1], parts[i + 2]];
+      const own = (f) => f.split('/').pop();
+      if (!(isLockfile(to) && own(to) === own(from))) files.push(from);
+      i += 3; continue;
+    }
+    return { error: `${name}: the list of deleted and renamed files could not be read at "${status}", so the lockfiles the change removes are unknown` };
+  }
   const findings = files.filter(isLockfile).map((file) => {
     const id = `${LOCKFILE_REMOVED}${file}`;
     return {

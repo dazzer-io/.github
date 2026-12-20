@@ -217,9 +217,9 @@ jobs:
 
       - name: Scan the lockfiles at the change and at its base
         # An empty config the workflow writes overrides any osv-scanner.toml, and --no-ignore
-        # scans a lockfile the change lists in .gitignore. The files the change deletes, a
-        # rename counted as a deletion, are listed for the decision: a lockfile among them
-        # left its dependencies unscanned.
+        # scans a lockfile the change lists in .gitignore. The files the change deletes or
+        # renames are listed for the decision: a lockfile deleted, or renamed to anything but a
+        # file of its own name, left its dependencies unscanned.
         run: |
           mkdir -p scan
           config="$RUNNER_TEMP/osv-scanner-empty.toml"
@@ -227,7 +227,7 @@ jobs:
           set +e
           "$RUNNER_TEMP/osv-scanner" scan source --recursive --no-ignore --config "$config" --format json target > scan/osv-head.out
           echo "$?" > scan/osv-head.exit
-          git -C target diff --name-only -z --no-renames --diff-filter=D "$BASE_SHA" HEAD > scan/osv-removed.out
+          git -C target diff --name-status -z -M --diff-filter=DR "$BASE_SHA" HEAD > scan/osv-removed.out
           echo "$?" > scan/osv-removed.exit
           if git -C target worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"; then
             "$RUNNER_TEMP/osv-scanner" scan source --recursive --no-ignore --config "$config" --format json "$RUNNER_TEMP/base" > scan/osv-base.out

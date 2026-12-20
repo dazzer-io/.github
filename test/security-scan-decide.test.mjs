@@ -707,6 +707,8 @@ test('osv-scanner reads an empty config the workflow writes and scans ignored lo
     write(target, '.gitignore', 'package-lock.json\n');
     git(box, 'rm', '--quiet', 'services/harbor-lane/yarn.lock', 'docs/okafor-notes.md');
     git(box, 'mv', 'services/okafor-ledger/Cargo.lock', 'services/okafor-ledger/Cargo.lock.old');
+    fs.mkdirSync(path.join(target, 'apps', 'lanternfold'), { recursive: true });
+    git(box, 'mv', 'package-lock.json', 'apps/lanternfold/package-lock.json');
     git(box, 'add', '--all');
     git(box, 'commit', '--quiet', '--message', 'the change');
     const fake = path.join(box.runner, 'osv-scanner');
@@ -740,10 +742,22 @@ test('osv-scanner reads an empty config the workflow writes and scans ignored lo
     };
     const ids = (readRemovedLockfiles(removed).findings || []).map((f) => f.id).sort();
     assert.deepEqual(ids, ['lockfile-removed:services/harbor-lane/yarn.lock', 'lockfile-removed:services/okafor-ledger/Cargo.lock'],
-      `${HIDDEN}: the lockfiles the change deleted and renamed are not all listed: ${JSON.stringify(removed)}`);
+      `${HIDDEN}: the lockfiles the change deleted and renamed are not all listed, or a lockfile moved under its own name was: ${JSON.stringify(removed)}`);
   } finally {
     fs.rmSync(box.dir, { recursive: true, force: true });
   }
+});
+
+test('a lockfile moved to a new folder under its own name is not removed; a deletion, or a rename to another name, still is', () => {
+  const out = (parts) => ({ exit: '0', text: parts.map((p) => `${p}\0`).join('') });
+  const ids = (o) => (readRemovedLockfiles(o).findings || []).map((f) => f.id).sort();
+  assert.deepEqual(ids(out(['R100', 'plugins/old-name/bridge/package-lock.json', 'plugins/new-name/bridge/package-lock.json'])), [],
+    `${HIDDEN}: a lockfile moved under its own name, still scanned at its new path, blocks as removed`);
+  assert.deepEqual(ids(out(['R100', 'app/yarn.lock', 'app/yarn.lock.bak', 'D', 'svc/Cargo.lock', 'R087', 'web/package-lock.json', 'web/package-lock.json.txt'])),
+    ['lockfile-removed:app/yarn.lock', 'lockfile-removed:svc/Cargo.lock', 'lockfile-removed:web/package-lock.json']);
+  assert.deepEqual(ids(out(['R095', 'a/package-lock.json', 'b/yarn.lock'])), ['lockfile-removed:a/package-lock.json'],
+    'a lockfile renamed to another kind of lockfile is not the same file moved');
+  assert.match(readRemovedLockfiles({ exit: '0', text: 'R100\0only-one-path\0' }).error || '', /could not be read/);
 });
 
 test('Semgrep scans files the change lists in .gitignore', () => {

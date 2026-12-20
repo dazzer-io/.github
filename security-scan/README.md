@@ -40,9 +40,10 @@ A change cannot hide its dependencies by removing their lockfile:
   id, with its record, like any other finding; each lockfile it deletes needs its own entry too
   (below), and both entries may name the same record. A missing or failed base scan is an
   unreadable output and blocks; no entry clears it.
-- The osv-scanner job also lists the files the change deletes
-  (`git diff --name-only -z --no-renames --diff-filter=D <base> HEAD`, so a rename counts as
-  deleting the old name). Each lockfile among them (by file name: `package-lock.json`,
+- The osv-scanner job also lists the files the change deletes or renames
+  (`git diff --name-status -z -M --diff-filter=DR <base> HEAD`). A lockfile moved to another
+  folder under its own name is not removed: osv-scanner reads every folder at the change, so
+  it is still scanned there. Each lockfile deleted, or renamed to anything else (by file name: `package-lock.json`,
   `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `go.mod`, `poetry.lock`, `requirements*.txt` and
   the rest osv-scanner reads) is one high finding, `lockfile-removed:<path>`, which blocks in
   blocking mode. A lockfile retired on purpose is accepted through the accepted list under that
@@ -335,9 +336,10 @@ that accepts a finding is not blocked by it:
   rewrites its content, or replaces it with a symbolic link, is not flagged as removing
   anything: osv-scanner scans what the file now says, and what the rewrite dropped is not
   scanned at the change.
-- **A moved lockfile counts as deleted.** Renames are read as a deletion of the old name, so a
-  change that moves a lockfile to another folder needs a risk record for the old path under
-  `lockfile-removed:<old path>`, even though the dependencies are still scanned at the new one.
+- **A move is what git calls a rename.** A lockfile moved under its own name passes only when
+  git pairs the old path with the new one, which needs the two to be at least half alike. A
+  move that also rewrites most of the file reads as a deletion and needs a risk record under
+  `lockfile-removed:<old path>`, though its dependencies are scanned at the new path.
 
 - **The person-token check reads lines, not YAML.** It reads a workflow the way GitHub fills it in,
   line by line, so it does not see a secret reaching GitHub by a longer road: through another

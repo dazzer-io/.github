@@ -100,6 +100,25 @@ test('a new version of a tie already standing in the file is passed, and any oth
   assert.ok(itemsOf({ [file]: twice }, { base: { [file]: '    "@aws-sdk/client-s3": "^3.1188.0",\n' }, findings: second }).length > 0, `${PASSED}: a standing tie excused a second one`);
 });
 
+// One line of a file that stayed where it was, before and after: more than a version changed on each.
+test('a change of anything but the version on a line is a new tie, and so is a first cloud word beside a version', () => {
+  const changed = [
+    ['deploy/cluster.env', 'KUBERNETES_VERSION=1.31.4', 'KUBERNETES_VERSION=1.31.4-gke.1183000', 'a first cloud word after a version'],
+    ['deploy/tools.yml', 'image: tools:1.4.0', 'image: gcr.io/tools:1.4.0', 'a first registry of a cloud'],
+    ['lib/files.mjs', "const home = 'gs://builds-v1/';", "const home = 'gs://builds-v2/';", 'another bucket'],
+    ['lib/files.mjs', "const home = 'gs://builds/1.2.0/';", "const home = 'gs://builds/1.3.0/';", 'another path in a bucket'],
+    ['infra/net.sh', 'run --image gcr.io/x --source-ranges=10.0.0.0/8', 'run --image gcr.io/x --source-ranges=10.1.0.0/8', 'another address range'],
+    ['lib/run.mjs', "const region = 'us-central1';", "const region = 'us-central2';", 'another region'],
+    ['lib/role.mjs', "const role = 'arn:aws:iam::111111111111:role/x';", "const role = 'arn:aws:iam::222222222222:role/x';", 'another account'],
+    ['lib/key.mjs', `const key = 's3://keys/${'a'.repeat(40)}';`, `const key = 's3://keys/${'b'.repeat(40)}';`, 'a long id that pins nothing'],
+  ];
+  const passed = changed.filter(([file, before, after]) => itemsOf({ [file]: after }, { base: { [file]: before } }).length === 0).map((one) => one[3]);
+  assert.deepEqual(passed, [], `${PASSED}: ${passed.join('; ')}`);
+  const { table } = judgeOf(WORDS, NO_POLICY);
+  const findings = findingsOf(table, { 'lib/run.mjs': 'gs://unread' });
+  assert.ok(itemsOf({}, { findings }).length > 0, `${PASSED}: a finding in a file that could not be read back`);
+});
+
 test('a binary file holding a match is ignored', () => {
   const items = itemsOf({ 'blob.bin': 'gs://bin\0\x01' }, { binaries: new Set(['blob.bin']) });
   assert.deepEqual(items, [], `${NOT_PROVEN}: a match inside a binary file was kept`);

@@ -17,6 +17,13 @@
       "path": "plugins/dazzer/hooks/recall.tsx",
       "kind": "repositories",
       "hash": "712af54aae651e1104ddf047621a8af5667d8eb6dd736141138f08e92e791fc7"
+    },
+    {
+      "repository": "dazzer-io/dazzer-plugin",
+      "commit": "bad24f67ad7f4b8a89e3b2a32ccd8803b233bcc7",
+      "path": "source/consent-wording.json",
+      "kind": "repositories",
+      "hash": "e76991c34160aaa33175915dcd636a57b55faab88fd8382548d77aa28570c38e"
     }
   ]
 }

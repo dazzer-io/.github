@@ -341,11 +341,20 @@ export function judgeOf(words, policy) {
   return { table, isItem };
 }
 
+// A line with its versions and pins left out: two or three numbers joined by dots, a v and its number,
+// a commit id after an @, an image's checksum. Two lines alike in this are the same tie at two versions.
+// A version stands on its own: a number inside a name (builds-v1), a path or an address (10.0.0.0/8) is
+// part of what the line names, and so is a word after a version (1.31.4-gke.1), so a change there stands.
+const VERSION = /\bsha256:[0-9a-f]{64}\b|(?<=@)[0-9a-f]{40}\b|(?<![\w./-])v?\d+\.\d+(?:\.\d+)?(?![\w./])|(?<![\w./-])v\d+(?![\w./-])/g;
+const withoutVersion = (text) => text.trim().replace(VERSION, '#');
+
 // Each new finding the predicates leave standing. `linesOf(path)` reads a file's lines at the head,
 // `baseLinesOf(path)` at the merge base; `moves` maps a renamed file to its old path. A
 // finding in a moved file stands unless the old file held a line of the same trimmed text that was
 // an item there too: a tie moved from outside a place to outside a place. Each such old line excuses
-// one new line, the first in the file, and is then used up.
+// one new line, the first in the file, and is then used up. A finding in a file that stayed where it
+// was is no new tie when only a version on its line changed: the file held that tie at the merge base,
+// in lines the finding's own rule matches, and holds no more of them now.
 export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => null, moves = new Map(), binaries = new Set() }) {
   const items = [];
   // Per moved file and trimmed text, the new lines an old line has excused.
@@ -360,6 +369,13 @@ export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => nu
     const single = finding.endLine === finding.line;
     if (!isItem(rule, finding.path, text, single)) continue;
     const old = moves.get(finding.path);
+    if (old === undefined && single) {
+      const tie = withoutVersion(text);
+      const names = jsRegExpOf(rule.regex);
+      const held = (lines) => (lines ?? []).filter((line) => withoutVersion(line) === tie && names.test(line) && isItem(rule, finding.path, line, true)).length;
+      const stood = held(baseLinesOf(finding.path));
+      if (stood > 0 && held(linesOf(finding.path)) <= stood) continue;
+    }
     if (old !== undefined && single) {
       const trimmed = text.trim();
       const id = `${finding.path}\0${trimmed}`;

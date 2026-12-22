@@ -70,8 +70,8 @@
 //     merge ref against its base branch and a merge-queue copy's gh-readonly-queue ref against
 //     the queue's base, follows every next page, and fails closed on an answer it cannot read, a
 //     broken next link, and a ref with no analysis;
-//   - every action is pinned by commit, and CodeQL's three actions share one pin, PIN below: the
-//     github/codeql-action v4.39.5;
+//   - every action is pinned by commit, and CodeQL's three actions share one, whichever
+//     the scan names: it is a robot's to move, so none is typed here;
 //   - dazzer-io is a trusted publisher for the analysis of actions alone:
 //     the analysis's second step, before the checkout, written exactly as TRUST below, runs only
 //     when the language is actions (if: ACTIONS_ONLY), holds exactly name, if and run, so it is
@@ -123,8 +123,6 @@ const LANGUAGES = '${{ fromJSON(inputs.languages) }}';
 const LANGUAGE = '${{ matrix.language }}';
 const CATEGORY = '/language:${{ matrix.language }}';
 const ARTIFACT = 'codeql-sarif-${{ matrix.language }}';
-// github/codeql-action v4.39.5.
-const PIN = '915412ff23e8b7659517e607487dbeae018f2934';
 const CODEQL = 'github/codeql-action/';
 // The output and the results' path, by value: analyze writes there, upload-artifact keeps it,
 // download-artifact fetches into it and upload-sarif sends it.
@@ -778,9 +776,7 @@ function judgeShared(text) {
     if (!/^[0-9a-f]{40}$/.test(refOf(st))) no(`a commit as the ref of ${actionOf(st)}`, `it is used at ${show(st?.uses)}`);
   }
   const codeqlRefs = used.filter((st) => actionOf(st).startsWith(CODEQL)).map(refOf);
-  // All of them on one other commit is the shape of an update the test has not followed.
-  const moved = codeqlRefs.length > 0 && new Set(codeqlRefs).size === 1;
-  if (!codeqlRefs.length || codeqlRefs.some((r) => r !== PIN)) no(`one pin, ${PIN} (v4.39.5), for CodeQL's actions`, moved ? `every one is used at ${codeqlRefs[0]}; if that is the update, the test still holds the old CodeQL pin` : `they are used at ${show(codeqlRefs)}`);
+  if (new Set(codeqlRefs).size !== 1) no("one commit for CodeQL's actions", `they are used at ${show([...new Set(codeqlRefs)])}`);
   return refusals;
 }
 
@@ -847,6 +843,20 @@ plantRoute('a security scan job back on today\'s machine in the queue', SECURITY
 plantRoute('the queue setting read after today\'s', SECURITY_SCAN, (t) => t.replace(`runs-on: ${SCAN_QUEUE_2}`, "runs-on: ${{ vars.SCAN_RUNNER_2 || github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_2 read first on merge_group by job plan's machine/);
 plantRoute('a queue setting with no fall-through', SECURITY_SCAN, (t) => t.replace(`runs-on: ${SCAN_QUEUE_2}`, "runs-on: ${{ github.event_name == 'merge_group' && vars.SCAN_QUEUE_RUNNER_2 || 'ubuntu-latest' }}"), /job plan on example-scan-2-core with both queue settings empty in the merge queue/);
 plantRoute('the CodeQL analysis back on today\'s machine in the queue', WHERE, (t) => t.replace(`runs-on: ${SCAN}`, "runs-on: ${{ matrix.language == 'javascript-typescript' && vars.SCAN_RUNNER_8 || vars.SCAN_RUNNER_2 || 'ubuntu-latest' }}"), /SCAN_QUEUE_RUNNER_8 read first on merge_group by job analyze's machine/);
+
+// ---- A ROBOT'S UPDATE: a newer commit of any action, moved everywhere it is used, is accepted ----
+// Dependabot moves an action's commit in the workflow alone. A commit typed in this file refused every
+// such update (.github#31 stood red from 17 Dec 2026), so none is: the file under test names its own.
+test("a robot's update of an action, moved everywhere it is used, passes with nothing here edited", () => {
+  const real = readFile();
+  const actions = new Set([...real.matchAll(/uses: ([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?@[0-9a-f]{40}/g)].map((m) => m[1]));
+  assert.ok(actions.size > 1, `Could not find the actions ${WHERE} uses by commit: ${show([...actions])}`);
+  for (const action of actions) {
+    const moved = real.replace(new RegExp(`(uses: ${escaped(action)}(?:/[\\w./-]+)?@)[0-9a-f]{40}`, 'g'), `$1${'ab'.repeat(20)}`);
+    assert.notEqual(moved, real);
+    assert.deepEqual(judgeShared(moved), [], `Could not find an update of ${action} accepted: a commit typed in the test refuses every robot's update`);
+  }
+});
 
 // ---- KEPT CASES: each plant into the real file must be refused ----
 // `says` is one pattern, or a list of them each of which some refusal must match.
@@ -978,8 +988,8 @@ plant('python\'s upload under a matrix of two keys', (t) => t.replace(`         
 plant('upload-sarif sending another file', (t) => t.replace(`          sarif_file: ${SENT('actions')}\n`, '          sarif_file: results.sarif\n'), /upload-sarif sending actions's fetched results/);
 plant('every language fetched into one folder', (t) => { const all = t.split('\n'); const u = all.indexOf('  upload:'); return all.map((l, n) => (n > u && /^ {10}(path|sarif_file): /.test(l) ? l.replace(/codeql-sarif-(actions|javascript-typescript|python)$/, 'codeql-sarif') : l)).join('\n'); }, [/fetched by name, path, .* alone, into \$\{\{ runner\.temp \}\}\/codeql-sarif-python, a folder of its own/, /the upload sending, for a caller naming \["actions","python"\], .*each language's results fetched into a folder of its own/]);
 // Pins.
-plant('an action by tag', (t) => t.replace('actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/checkout@v7'), /a commit as the ref of actions\/checkout/);
-plant('an older CodeQL pin on one action', (t) => t.replace(`${CODEQL}init@${PIN}`, `${CODEQL}init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370`), /one pin, 915412f/);
+plant('an action by tag', (t) => t.replace(/actions\/checkout@[0-9a-f]{40}/, 'actions/checkout@v7'), /a commit as the ref of actions\/checkout/);
+plant('an older CodeQL pin on one action', (t) => t.replace(/(?<=github\/codeql-action\/init@)[0-9a-f]{40}/, '9b3254085494b55a0f7c4c2b3d2d52cc712ce370'), /one commit for CodeQL's actions/);
 // The second review: a secret spelled with a YAML escape in a double-quoted value.
 const BS = String.fromCharCode(92);
 plant('a secret spelled with an escape in a double-quoted step name', (t) => t.replace('      - name: Check out the code\n', `      - name: "Check out \${{ ${BS}x73ecrets.SCAN_TOKEN }}"\n`), /a double-quoted value without a backslash in the shared scan \S+: line \d+ reads - name: "Check out/);
@@ -1027,7 +1037,7 @@ plant('the decision checkout keeping its credential', inJob('complete', '       
 plant('the decision script run with another token', inJob('complete', '          GITHUB_TOKEN: ${{ github.token }}', '          GITHUB_TOKEN: ${{ env.PERSON_TOKEN }}'), /the final job's fourth step/);
 plant('the decision script dropped', (t) => t.slice(0, t.lastIndexOf('\n      - name: Refuse a serious alert the base does not have')) + '\n', [/the final job's four steps/, /the final job's fourth step/]);
 plant('the source step passing on an empty commit', inJob('complete', '          if [ -z "$SOURCE_SHA" ]; then', '          if false; then'), [/the source step's script exactly/, /the source step refusing an empty job\.workflow_repository or job\.workflow_sha in the shared scan \S+: run under bash, it passes on \[\["example-org\/\.github",""\]\]/]);
-plant('the decision checkout by tag', inJob('complete', '        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1', '        uses: actions/checkout@v7'), /a commit as the ref of actions\/checkout in the shared scan \S+: it is used at actions\/checkout@v7/);
+plant('the decision checkout by tag', (t) => replaceInJob(t, 'complete', t.match(/^ {8}uses: actions\/checkout@[0-9a-f]{40}.*$/m)[0], '        uses: actions/checkout@v7'), /a commit as the ref of actions\/checkout in the shared scan \S+: it is used at actions\/checkout@v7/);
 plant('the final job not waiting on the upload', inJob('complete', '    needs: [find, analyze, upload]', '    needs: [find, analyze]'), /the final job needing find, the analysis and the upload/);
 plant('the final job named by its languages', inJob('complete', '    name: CodeQL complete', '    name: CodeQL complete (${{ inputs.languages }})'), /CodeQL complete as the final job's name/);
 plant('the final job on another machine', inJob('complete', '    runs-on: ubuntu-latest', '    runs-on: ubuntu-24.04'), /ubuntu-latest, written as a literal label, as the final job's machine/);

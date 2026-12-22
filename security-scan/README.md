@@ -158,7 +158,8 @@ holds one of the words of `security-scan/cloud-ties/words.json` (a cloud's produ
 command or region) outside that cloud's place. Semgrep's open-source engine, the image the job
 `semgrep` pins, matches the words against the merge base, so a tie already there is not the change's.
 A line that is a comment alone is not a tie. Firebase sign-in is kept on every cloud, so its words
-pass inside any cloud's place. A tie in a moved file passes only when it already stood outside its
+pass inside any cloud's place. A line whose only change is a version or a pin (a package robot's
+update, say) is the same tie, not a new one, while the file holds no more lines of it than before. A tie in a moved file passes only when it already stood outside its
 place in the old one. Three more things count as an item: a changed text file the engine did not
 read; a file the engine did not finish reading, such as one where a rule ran out of time, or any
 error of the engine's that names a file; and a scan that did not run. Only an engine warning that

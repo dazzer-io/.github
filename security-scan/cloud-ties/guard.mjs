@@ -341,11 +341,18 @@ export function judgeOf(words, policy) {
   return { table, isItem };
 }
 
+// A line with its versions and pins left out: numbers joined by dots, a v and its number, a commit
+// id, an image's checksum. Two lines alike in this are the same tie at two versions.
+const VERSION = /\bsha256:[0-9a-f]{64}\b|\b[0-9a-f]{40}\b|\bv?\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?|\bv\d+\b/g;
+const withoutVersion = (text) => text.trim().replace(VERSION, '#');
+
 // Each new finding the predicates leave standing. `linesOf(path)` reads a file's lines at the head,
 // `baseLinesOf(path)` at the merge base; `moves` maps a renamed file to its old path. A
 // finding in a moved file stands unless the old file held a line of the same trimmed text that was
 // an item there too: a tie moved from outside a place to outside a place. Each such old line excuses
-// one new line, the first in the file, and is then used up.
+// one new line, the first in the file, and is then used up. A finding in a file that stayed where it
+// was is no new tie when only a version on its line changed: the file holds no more lines of that
+// tie than it did at the merge base.
 export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => null, moves = new Map(), binaries = new Set() }) {
   const items = [];
   // Per moved file and trimmed text, the new lines an old line has excused.
@@ -360,6 +367,11 @@ export function judge({ findings, table, isItem, linesOf, baseLinesOf = () => nu
     const single = finding.endLine === finding.line;
     if (!isItem(rule, finding.path, text, single)) continue;
     const old = moves.get(finding.path);
+    if (old === undefined && single) {
+      const tie = withoutVersion(text);
+      const held = (lines) => (lines ?? []).filter((line) => withoutVersion(line) === tie && isItem(rule, finding.path, line, true)).length;
+      if (held(linesOf(finding.path)) <= held(baseLinesOf(finding.path))) continue;
+    }
     if (old !== undefined && single) {
       const trimmed = text.trim();
       const id = `${finding.path}\0${trimmed}`;

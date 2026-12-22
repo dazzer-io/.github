@@ -80,6 +80,26 @@ test('a tie moved from one path outside every place to another is passed', () =>
   assert.deepEqual(added, ['lib/run.mjs:2 google-product pipeline'], `${NOT_PROVEN}: a tie added to a moved file got through`);
 });
 
+// The three lines a package robot's weekly batch was refused for on 20 Dec 2026, and a workflow's pin.
+test('a new version of a tie already standing in the file is passed, and any other change to it is refused', () => {
+  const file = 'packages/shared/package.json';
+  const before = '    "@aws-sdk/client-s3": "^3.1188.0",\n    "@ai-sdk/google-vertex": "^5.0.159",\n';
+  const bumped = '    "@aws-sdk/client-s3": "^3.1189.0",\n    "@ai-sdk/google-vertex": "^5.0.161",\n';
+  assert.deepEqual(itemsOf({ [file]: bumped }, { base: { [file]: before } }), [], `${NOT_PROVEN}: a new version of a standing tie was refused`);
+  const workflow = '.github/workflows/rehearsal.yml';
+  const pin = (sha, version) => `        uses: google-github-actions/setup-gcloud@${sha.repeat(40)} # ${version}\n`;
+  assert.deepEqual(itemsOf({ [workflow]: pin('b', 'v4') }, { base: { [workflow]: pin('a', 'v3.0.1') } }), [], `${NOT_PROVEN}: a new pin of a standing tie was refused`);
+
+  const refused = (head, base) => [...new Set(itemsOf(head, { base }).map((item) => item.split(' ')[0]))];
+  assert.deepEqual(refused({ [file]: bumped }, {}), [`${file}:1`, `${file}:2`], `${PASSED}: in a new file`);
+  assert.deepEqual(refused({ [file]: bumped }, { [file]: '    "zod": "^4.6.7",\n' }), [`${file}:1`, `${file}:2`], `${PASSED}: beside no standing tie`);
+  assert.deepEqual(refused({ [file]: '    "@aws-sdk/client-sqs": "^3.1189.0",\n' }, { [file]: '    "@aws-sdk/client-s3": "^3.1188.0",\n' }), [`${file}:1`], `${PASSED}: another package in a standing tie's line`);
+  const twice = '    "@aws-sdk/client-s3": "^3.1188.0",\n    "@aws-sdk/client-s3": "^3.1189.0",\n';
+  const { table } = judgeOf(WORDS, NO_POLICY);
+  const second = findingsOf(table, { [file]: twice }).filter(({ line }) => line === 2);
+  assert.ok(itemsOf({ [file]: twice }, { base: { [file]: '    "@aws-sdk/client-s3": "^3.1188.0",\n' }, findings: second }).length > 0, `${PASSED}: a standing tie excused a second one`);
+});
+
 test('a binary file holding a match is ignored', () => {
   const items = itemsOf({ 'blob.bin': 'gs://bin\0\x01' }, { binaries: new Set(['blob.bin']) });
   assert.deepEqual(items, [], `${NOT_PROVEN}: a match inside a binary file was kept`);
@@ -282,7 +302,8 @@ function itemsRead({ git, must }, base, head, files) {
   const read = readInputs(git, base, head, fs.readFileSync(WORDS_PATH));
   const { table, isItem } = judgeOf(read.words, read.policy);
   const reading = toRead(read).filter((file) => files.includes(file));
-  const linesAt = (sha) => (file) => must(['show', `${sha}:${file}`]).split('\n');
+  // A file the commit does not hold has no lines, as judgeChange reads one.
+  const linesAt = (sha) => (file) => (git(['cat-file', '-e', `${sha}:${file}`]).status === 0 ? must(['show', `${sha}:${file}`]).split('\n') : null);
   const texts = Object.fromEntries(reading.map((file) => [file, linesAt(head)(file).join('\n')]));
   return judge({ ...read, findings: findingsOf(table, texts), table, isItem, linesOf: linesAt(head), baseLinesOf: linesAt(read.mergeBase) })
     .map((item) => item.message.replace(/: a new tie to .*$/, ''));
